@@ -356,7 +356,7 @@ static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outSt
         WriteLog("CObject::CreateRwObject failed for model ID %d (entity=%p).", obj.modelId, ent);
         // Entity is not in CWorld yet; release its pool slot via its destructor.
         if (vtable && vtable[1]) {
-            reinterpret_cast<CreateRwObjectFn>(vtable[1])(ent);
+            reinterpret_cast<EntityDeleteFn>(vtable[1])(ent);
         }
         outStatus = "Model ID " + std::to_string(obj.modelId) + " gagal membuat objek 3D.";
         return nullptr;
