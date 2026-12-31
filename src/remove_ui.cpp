@@ -1,4 +1,5 @@
 #include "remove_ui.h"
+#include "samp_catalog.h"
 
 #if DAMZ_HAS_IMGUI
 #include "imgui.h"
@@ -18,6 +19,13 @@ const ImVec4 kMuted   = ImVec4(0.620f, 0.650f, 0.730f, 1.00f);
 
 static ImVec4 WithAlpha(const ImVec4& col, float alpha) {
     return ImVec4(col.x, col.y, col.z, std::clamp(alpha, 0.0f, 1.0f));
+}
+
+static const MapProject* FindActiveMapConst(const RemoveState& state) {
+    for (const MapProject& m : state.maps) {
+        if (m.id == state.activeMapId) return &m;
+    }
+    return nullptr;
 }
 
 static void SyncModelIdFromBuf(RemoveState& state) {
@@ -55,7 +63,7 @@ static void BackspaceDigit(RemoveState& state) {
     SyncModelIdFromBuf(state);
 }
 
-static bool DrawSegTab(const char* label, bool selected, float opacity, float height) {
+static bool DrawSegTab(const char* label, bool selected, float opacity, float height, float width = 0.0f) {
     const float btnAlpha = selected ? std::clamp(opacity + 0.18f, 0.65f, 0.96f)
                                     : std::clamp(opacity * 0.90f, 0.30f, 0.85f);
     const ImVec4 card = WithAlpha(ImVec4(0.094f, 0.102f, 0.129f, 1.0f), btnAlpha);
@@ -64,13 +72,12 @@ static bool DrawSegTab(const char* label, bool selected, float opacity, float he
     ImGui::PushStyleColor(ImGuiCol_Button, selected ? WithAlpha(kAccent, btnAlpha) : card);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? WithAlpha(kAccent, 0.98f) : cardHover);
     ImGui::PushStyleColor(ImGuiCol_Text, selected ? kText : kMuted);
-    const bool clicked = ImGui::Button(label, ImVec2(0.0f, height));
+    const bool clicked = ImGui::Button(label, ImVec2(width, height));
     ImGui::PopStyleColor(3);
     return clicked;
 }
 
 static void DrawNumpad(RemoveState& state, float s) {
-    // Isolate all numpad widget IDs so digits never collide with the Model ID display button
     ImGui::PushID("DamzRmNumpad");
 
     const float availW = ImGui::GetContentRegionAvail().x;
@@ -117,7 +124,251 @@ static void DrawNumpad(RemoveState& state, float s) {
     ImGui::PopID();
 }
 
-// Draws Model ID labels ONLY directly on each projected 3D object/building
+static bool DrawAxisControl(const char* id, const char* label, float* value, float minV, float maxV,
+                            float step, const char* fmt, float s) {
+    bool changed = false;
+    ImGui::PushID(id);
+    const float btnW = 34.0f * s;
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float sliderW = std::max(60.0f, ImGui::GetContentRegionAvail().x - (btnW * 2.0f + spacing * 2.0f));
+
+    ImGui::TextColored(kMuted, "%s", label);
+    if (ImGui::Button("-##dec", ImVec2(btnW, 30.0f * s))) {
+        *value = std::clamp(*value - step, minV, maxV);
+        changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(sliderW);
+    if (ImGui::SliderFloat("##sl", value, minV, maxV, fmt)) {
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("+##inc", ImVec2(btnW, 30.0f * s))) {
+        *value = std::clamp(*value + step, minV, maxV);
+        changed = true;
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s) {
+    const float btnAlpha = std::clamp(state.uiOpacity + 0.18f, 0.55f, 0.96f);
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float halfW = (availW - spacing) * 0.5f;
+
+    if (state.mapView == MapView::Home) {
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("BUAT MAP##btn_create_map", ImVec2(-1.0f, 44.0f * s)) && cb.onCreateMap) {
+            cb.onCreateMap();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextColored(kMuted, "List Map (%zu)", state.maps.size());
+
+        ImGui::BeginChild("##maps_list_scroll", ImVec2(0, -28.0f * s), false);
+        if (state.maps.empty()) {
+            ImGui::TextColored(kMuted, "Belum ada map. Tekan BUAT MAP.");
+        } else {
+            for (const MapProject& m : state.maps) {
+                ImGui::PushID(static_cast<int>(m.id));
+                const float delW = 62.0f * s;
+                const float rowW = std::max(80.0f, ImGui::GetContentRegionAvail().x - delW - spacing);
+                char rowLabel[128];
+                std::snprintf(rowLabel, sizeof(rowLabel), "%s  (%zu objek)##open_map",
+                              m.name.c_str(), m.objects.size());
+                if (ImGui::Button(rowLabel, ImVec2(rowW, 38.0f * s)) && cb.onOpenMap) {
+                    cb.onOpenMap(m.id);
+                }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.10f, 0.13f, 1.0f), btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+                if (ImGui::Button("Hapus##del_map", ImVec2(delW, 38.0f * s)) && cb.onDeleteMap) {
+                    cb.onDeleteMap(m.id);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::TextWrapped("%s", state.mapStatus.c_str());
+        return;
+    }
+
+    if (state.mapView == MapView::ActiveMap) {
+        const MapProject* active = FindActiveMapConst(state);
+        if (!active) {
+            state.mapView = MapView::Home;
+            return;
+        }
+        ImGui::Text("%s (%zu objek)", active->name.c_str(), active->objects.size());
+        if (ImGui::Button("Kembali##map_back_home", ImVec2(-1.0f, 32.0f * s))) {
+            state.mapView = MapView::Home;
+        }
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("OBJEK##btn_open_cat", ImVec2(-1.0f, 44.0f * s))) {
+            state.mapView = MapView::Categories;
+            state.mapStatus = "Pilih kategori objek.";
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Separator();
+        ImGui::TextColored(kMuted, "Objek di %s:", active->name.c_str());
+
+        ImGui::BeginChild("##map_objs_scroll", ImVec2(0, -28.0f * s), false);
+        if (active->objects.empty()) {
+            ImGui::TextColored(kMuted, "Belum ada objek. Tekan OBJEK.");
+        } else {
+            for (const PlacedObject& o : active->objects) {
+                ImGui::PushID(static_cast<int>(o.id));
+                const float delW = 56.0f * s;
+                const float editW = std::max(80.0f, ImGui::GetContentRegionAvail().x - delW - spacing);
+                char label[128];
+                std::snprintf(label, sizeof(label), "%d - %s##edit_obj", o.modelId, o.name.c_str());
+                if (ImGui::Button(label, ImVec2(editW, 34.0f * s)) && cb.onEditPlacedObject) {
+                    cb.onEditPlacedObject(o.id);
+                }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+                if (ImGui::Button("Hapus##del_obj", ImVec2(delW, 34.0f * s)) && cb.onDeletePlacedObject) {
+                    cb.onDeletePlacedObject(o.id);
+                }
+                ImGui::PopStyleColor();
+                ImGui::TextColored(kMuted, "  (%.1f, %.1f, %.1f)  scale %.2fx",
+                                   o.pos.x, o.pos.y, o.pos.z, o.scale);
+                ImGui::Separator();
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::TextWrapped("%s", state.mapStatus.c_str());
+        return;
+    }
+
+    if (state.mapView == MapView::Categories) {
+        ImGui::Text("Pilih Kategori Objek");
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        char sampBtn[64];
+        std::snprintf(sampBtn, sizeof(sampBtn), "SAMP  (%zu objek)##cat_samp", GetSampCatalog().size());
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button(sampBtn, ImVec2(-1.0f, 48.0f * s)) && cb.onSelectCategorySamp) {
+            cb.onSelectCategorySamp();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.12f, 0.15f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+        if (ImGui::Button("BATAL##cat_cancel", ImVec2(-1.0f, 40.0f * s))) {
+            state.mapView = MapView::ActiveMap;
+            state.mapStatus = "Pemilihan kategori dibatalkan.";
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", state.mapStatus.c_str());
+        return;
+    }
+
+    if (state.mapView == MapView::Preview) {
+        const auto& sampCat = GetSampCatalog();
+        const size_t sampCount = sampCat.size();
+        const size_t idx = (sampCount > 0) ? (state.previewIndex % sampCount) : 0;
+        const SampObjectEntry& def = sampCat[idx];
+
+        ImGui::Text("Preview Objek - SAMP");
+        ImGui::Separator();
+        ImGui::TextColored(kMuted, "Urutan: %zu / %zu", idx + 1, sampCount);
+        ImGui::Text("Model ID: %u", static_cast<unsigned>(def.modelId));
+        ImGui::TextWrapped("Nama: %s", def.name.c_str());
+        ImGui::Spacing();
+
+        if (ImGui::Button("< Sebelumnya##prev_obj", ImVec2(halfW, 42.0f * s)) && cb.onPreviewStep) {
+            cb.onPreviewStep(-1);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Berikutnya >##next_obj", ImVec2(halfW, 42.0f * s)) && cb.onPreviewStep) {
+            cb.onPreviewStep(1);
+        }
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("PILIH##preview_pick", ImVec2(-1.0f, 44.0f * s)) && cb.onPreviewPick) {
+            cb.onPreviewPick();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.12f, 0.15f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+        if (ImGui::Button("BATAL##preview_cancel", ImVec2(-1.0f, 38.0f * s)) && cb.onPreviewCancel) {
+            cb.onPreviewCancel();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", state.mapStatus.c_str());
+        return;
+    }
+
+    if (state.mapView == MapView::Transform) {
+        ImGui::Text("Atur Posisi / Scale / Rotasi");
+        ImGui::TextColored(kMuted, "ID %d - %s", state.draftObj.modelId, state.draftObj.name.c_str());
+        ImGui::Separator();
+
+        ImGui::BeginChild("##transform_scroll", ImVec2(0, -96.0f * s), false);
+        bool changed = false;
+        changed |= DrawAxisControl("px", "Posisi X", &state.draftObj.pos.x,
+                                   state.draftObj.pos.x - 10.0f, state.draftObj.pos.x + 10.0f, 0.25f, "%.2f", s);
+        changed |= DrawAxisControl("py", "Posisi Y", &state.draftObj.pos.y,
+                                   state.draftObj.pos.y - 10.0f, state.draftObj.pos.y + 10.0f, 0.25f, "%.2f", s);
+        changed |= DrawAxisControl("pz", "Posisi Z", &state.draftObj.pos.z,
+                                   state.draftObj.pos.z - 5.0f, state.draftObj.pos.z + 5.0f, 0.15f, "%.2f", s);
+        if (ImGui::Button("Taruh di Depan Player##tf_player_pos", ImVec2(-1.0f, 32.0f * s)) && cb.onUsePlayerPosForObject) {
+            cb.onUsePlayerPosForObject();
+        }
+
+        ImGui::Separator();
+        changed |= DrawAxisControl("sc", "Scale", &state.draftObj.scale, 0.10f, 5.00f, 0.05f, "%.2fx", s);
+
+        ImGui::Separator();
+        changed |= DrawAxisControl("rx", "Rotasi X", &state.draftObj.rot.x, -180.0f, 180.0f, 5.0f, "%.0f deg", s);
+        changed |= DrawAxisControl("ry", "Rotasi Y", &state.draftObj.rot.y, -180.0f, 180.0f, 5.0f, "%.0f deg", s);
+        changed |= DrawAxisControl("rz", "Rotasi Z", &state.draftObj.rot.z, -180.0f, 180.0f, 5.0f, "%.0f deg", s);
+
+        if (changed && cb.onTransformChanged) {
+            cb.onTransformChanged();
+        }
+        ImGui::EndChild();
+
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("SIMPAN##tf_save", ImVec2(halfW, 42.0f * s)) && cb.onTransformSave) {
+            cb.onTransformSave();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.12f, 0.15f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+        if (ImGui::Button("BATAL##tf_cancel", ImVec2(halfW, 42.0f * s)) && cb.onTransformCancel) {
+            cb.onTransformCancel();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::TextWrapped("%s", state.mapStatus.c_str());
+    }
+}
+
 static void DrawModelIdOverlay(const RemoveState& state, float displayW, float displayH, float s) {
     if (!state.showModelIds || !state.hasScreenProj || state.screenLabels.empty()) return;
 
@@ -281,9 +532,14 @@ static void DrawSettingsTab(RemoveState& state, float s) {
     ImGui::Separator();
     ImGui::TextColored(kMuted, "Player: %.1f, %.1f, %.1f",
                        state.playerPos.x, state.playerPos.y, state.playerPos.z);
-    ImGui::TextColored(kMuted, "Rule: %zu | Hidden: %zu", state.rules.size(), state.hiddenCount);
-    ImGui::TextColored(kMuted, "Scan BLD+OBJ: %s", state.hasRangeScan ? "OK" : "Fallback OBJ");
-    ImGui::TextColored(kMuted, "Label 3D: %s", state.hasScreenProj ? "OK" : "Off");
+    ImGui::TextColored(kMuted, "Maps: %zu | Rule: %zu | Hidden: %zu",
+                       state.maps.size(), state.rules.size(), state.hiddenCount);
+    ImGui::TextColored(kMuted, "Spawn: %s | Stream: %s",
+                       state.hasObjectCreate ? "OK" : "Off",
+                       state.hasStreaming ? "OK" : "Off");
+    ImGui::TextColored(kMuted, "Scan BLD+OBJ: %s | Label 3D: %s",
+                       state.hasRangeScan ? "OK" : "OBJ",
+                       state.hasScreenProj ? "OK" : "Off");
     ImGui::TextColored(kMuted, "Font: %s", state.usingTtfFont ? "Roboto TTF" : "Default");
 
     ImGui::Spacing();
@@ -357,7 +613,7 @@ void DrawRemoveObjectUi(RemoveState& state,
     const float hitPad = 6.0f * s;
 
     if (state.uiMode == UiMode::Chip) {
-        const float chipW = 104.0f * s;
+        const float chipW = 108.0f * s;
         const float chipH = 48.0f * s;
         const float chipX = displayW - chipW - 10.0f;
         const float chipY = displayH * 0.56f;
@@ -371,7 +627,7 @@ void DrawRemoveObjectUi(RemoveState& state,
             ImGuiWindowFlags_NoScrollbar;
         if (ImGui::Begin("##DamzRmChip", nullptr, flags)) {
             ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.68f, 0.18f, 0.22f, 1.0f), std::clamp(state.uiOpacity + 0.15f, 0.55f, 0.96f)));
-            if (ImGui::Button("DEL OBJ##open_panel", ImVec2(-1.0f, -1.0f))) {
+            if (ImGui::Button("MAP/DEL##open_panel", ImVec2(-1.0f, -1.0f))) {
                 state.uiMode = UiMode::Panel;
             }
             ImGui::PopStyleColor();
@@ -380,7 +636,7 @@ void DrawRemoveObjectUi(RemoveState& state,
     }
 
     if (state.slideProgress > 0.02f) {
-        const float panelW = std::clamp(displayW * 0.34f * (s / 1.25f), 280.0f, displayW * 0.65f);
+        const float panelW = std::clamp(displayW * 0.36f * (s / 1.25f), 300.0f, displayW * 0.68f);
         const float panelH = displayH - 20.0f;
         const float xPos = displayW - (panelW + 10.0f) * state.slideProgress;
         const float yPos = 10.0f;
@@ -393,7 +649,7 @@ void DrawRemoveObjectUi(RemoveState& state,
             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
 
         if (ImGui::Begin("##DamzRmPanel", nullptr, flags)) {
-            ImGui::Text("HAPUS OBJEK");
+            ImGui::Text("DAMZ MAPPING");
             const float closeSz = 30.0f * s;
             ImGui::SameLine();
             ImGui::SetCursorPosX(panelW - closeSz - 16.0f * s);
@@ -402,14 +658,19 @@ void DrawRemoveObjectUi(RemoveState& state,
             }
 
             const float tabH = 34.0f * s;
-            if (DrawSegTab("Hapus##tab_rm", state.tab == PanelTab::Remove, state.uiOpacity, tabH)) state.tab = PanelTab::Remove;
+            const float tabW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 3.0f) / 4.0f;
+            if (DrawSegTab("Map##tab_map", state.tab == PanelTab::Map, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Map;
             ImGui::SameLine();
-            if (DrawSegTab("List##tab_ls", state.tab == PanelTab::List, state.uiOpacity, tabH)) state.tab = PanelTab::List;
+            if (DrawSegTab("Hapus##tab_rm", state.tab == PanelTab::Remove, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Remove;
             ImGui::SameLine();
-            if (DrawSegTab("UI##tab_ui", state.tab == PanelTab::Settings, state.uiOpacity, tabH)) state.tab = PanelTab::Settings;
+            if (DrawSegTab("List##tab_ls", state.tab == PanelTab::List, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::List;
+            ImGui::SameLine();
+            if (DrawSegTab("UI##tab_ui", state.tab == PanelTab::Settings, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Settings;
             ImGui::Separator();
 
-            if (state.tab == PanelTab::Remove) {
+            if (state.tab == PanelTab::Map) {
+                DrawMapTab(state, callbacks, s);
+            } else if (state.tab == PanelTab::Remove) {
                 DrawRemoveTab(state, callbacks, s);
             } else if (state.tab == PanelTab::List) {
                 DrawListTab(state, callbacks, s);
