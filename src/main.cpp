@@ -69,7 +69,7 @@ using CalcScreenCoors6Fn   = bool (*)(const Vec3&, Vec3*, float*, float*, bool, 
 using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 using RequestModelFn       = void (*)(int, int);
 using LoadRequestedFn      = void (*)(bool);
-using ObjectCreateFn       = void* (*)(int);
+using ObjectCreateFn       = void* (*)(int, bool);
 using EntityUpdateFn       = void (*)(void*);
 
 static RemoveState g_state;
@@ -317,24 +317,55 @@ static void DespawnEntityOnGameThread(void* ent) {
 
 static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outStatus) {
     if (!g_objectCreate || !g_worldAdd) {
+        WriteLog("Spawn blocked: CObject::Create=%p CWorld::Add=%p",
+                 reinterpret_cast<void*>(g_objectCreate),
+                 reinterpret_cast<void*>(g_worldAdd));
         outStatus = "Simbol spawn objek belum tersedia di game ini.";
-        return nullptr;
-    }
-    if (!IsModelLoadedInGameInfo(obj.modelId)) {
-        outStatus = "Aset SAMP ID " + std::to_string(obj.modelId) + " belum terpasang di game.";
         return nullptr;
     }
     if (g_requestModel && g_loadRequested) {
         g_requestModel(obj.modelId, 2);
         g_loadRequested(false);
     }
-    void* ent = g_objectCreate(obj.modelId);
+    if (!IsModelLoadedInGameInfo(obj.modelId)) {
+        WriteLog("Spawn blocked: model info missing for ID %d.", obj.modelId);
+        outStatus = "Aset SAMP ID " + std::to_string(obj.modelId) + " belum terpasang di game.";
+        return nullptr;
+    }
+
+    // Android 2.10 exports CObject::Create(int, bool), not Create(int).
+    // The factory can leave the RenderWare instance uncreated; initialize it
+    // before inserting the entity into CWorld.
+    void* ent = g_objectCreate(obj.modelId, true);
     if (!ent) {
+        WriteLog("CObject::Create failed for model ID %d.", obj.modelId);
         outStatus = "Gagal spawn model ID " + std::to_string(obj.modelId) + ".";
         return nullptr;
     }
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(ent);
+    auto** vtable = *reinterpret_cast<void***>(ent);
+    auto* rwObject = reinterpret_cast<void**>(base + 0x20);
+    auto* entityFlags = reinterpret_cast<uint64_t*>(base + 0x28);
+    if (entityFlags) *entityFlags |= kEntityVisibleMask;
+    if (rwObject && !*rwObject && vtable && vtable[8]) {
+        reinterpret_cast<CreateRwObjectFn>(vtable[8])(ent);
+    }
+
+    if (!rwObject || !*rwObject) {
+        WriteLog("CObject::CreateRwObject failed for model ID %d (entity=%p).", obj.modelId, ent);
+        // Entity is not in CWorld yet; release its pool slot via its destructor.
+        if (vtable && vtable[1]) {
+            reinterpret_cast<CreateRwObjectFn>(vtable[1])(ent);
+        }
+        outStatus = "Model ID " + std::to_string(obj.modelId) + " gagal membuat objek 3D.";
+        return nullptr;
+    }
+
     ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale);
     g_worldAdd(ent);
+    WriteLog("Spawned SAMP object ID %d (%s) at (%.2f, %.2f, %.2f), entity=%p rw=%p.",
+             obj.modelId, obj.name.c_str(), obj.pos.x, obj.pos.y, obj.pos.z, ent, *rwObject);
     outStatus = "Spawn OK: ID " + std::to_string(obj.modelId) + " (" + obj.name + ")";
     return ent;
 }
@@ -1188,7 +1219,7 @@ ON_MOD_LOAD() {
         g_codePause          = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_CodePauseE"));
         g_requestModel       = reinterpret_cast<RequestModelFn>(aml->GetSym(gameLib, "_ZN10CStreaming12RequestModelEii"));
         g_loadRequested      = reinterpret_cast<LoadRequestedFn>(aml->GetSym(gameLib, "_ZN10CStreaming22LoadAllRequestedModelsEb"));
-        g_objectCreate       = reinterpret_cast<ObjectCreateFn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEi"));
+        g_objectCreate       = reinterpret_cast<ObjectCreateFn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEib"));
         g_updateRwMatrix     = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity14UpdateRwMatrixEv"));
         g_updateRwFrame      = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity13UpdateRwFrameEv"));
         g_modelInfoPtrs      = reinterpret_cast<void**>(aml->GetSym(gameLib, "_ZN10CModelInfo16ms_modelInfoPtrsE"));
@@ -1197,7 +1228,7 @@ ON_MOD_LOAD() {
         g_state.hasStreaming     = (g_requestModel != nullptr && g_loadRequested != nullptr);
         g_state.hasModelInfoPtrs = (g_modelInfoPtrs != nullptr);
 
-        WriteLog("Symbols: player=%p coors=%p add=%p rem=%p range=%p getObj=%p objPool=%p proj6=%p proj4=%p uPause=%p cPause=%p",
+        WriteLog("Symbols: player=%p coors=%p add=%p rem=%p range=%p getObj=%p objPool=%p proj6=%p proj4=%p uPause=%p cPause=%p createObj=%p request=%p load=%p modelInfo=%p",
                  reinterpret_cast<void*>(g_findPlayerPed),
                  reinterpret_cast<void*>(g_findPlayerCoors),
                  reinterpret_cast<void*>(g_worldAdd),
@@ -1208,7 +1239,7 @@ ON_MOD_LOAD() {
                  reinterpret_cast<void*>(g_calcScreenCoors6),
                  reinterpret_cast<void*>(g_calcScreenCoors4),
                  const_cast<const uint8_t*>(g_userPause),
-                 const_cast<const uint8_t*>(g_codePause));
+                 const_cast<const uint8_t*>(g_codePause),\n                 reinterpret_cast<void*>(g_objectCreate),\n                 reinterpret_cast<void*>(g_requestModel),\n                 reinterpret_cast<void*>(g_loadRequested),\n                 reinterpret_cast<void*>(g_modelInfoPtrs));
 
         const uintptr_t procAddr = aml->GetSym(gameLib, "_ZN5CGame7ProcessEv");
         if (procAddr) {
