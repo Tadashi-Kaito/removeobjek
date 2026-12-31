@@ -21,11 +21,21 @@ static ImVec4 WithAlpha(const ImVec4& col, float alpha) {
 }
 
 static void SyncModelIdFromBuf(RemoveState& state) {
-    const int val = std::atoi(state.modelIdBuf);
-    state.inputModelId = (val >= 0 && val < 26000) ? val : 0;
+    if (state.modelIdBuf[0] == '\0') {
+        state.inputModelId = 0;
+        return;
+    }
+    char* endPtr = nullptr;
+    const long val = std::strtol(state.modelIdBuf, &endPtr, 10);
+    if (endPtr == state.modelIdBuf || val < 0 || val >= 26000) {
+        state.inputModelId = 0;
+    } else {
+        state.inputModelId = static_cast<int32_t>(val);
+    }
 }
 
 static void AppendDigit(RemoveState& state, char digit) {
+    if (digit < '0' || digit > '9') return;
     const size_t len = std::strlen(state.modelIdBuf);
     if (len == 1 && state.modelIdBuf[0] == '0') {
         state.modelIdBuf[0] = digit;
@@ -60,6 +70,9 @@ static bool DrawSegTab(const char* label, bool selected, float opacity, float he
 }
 
 static void DrawNumpad(RemoveState& state, float s) {
+    // Isolate all numpad widget IDs so digits never collide with the Model ID display button
+    ImGui::PushID("DamzRmNumpad");
+
     const float availW = ImGui::GetContentRegionAvail().x;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float keyW = (availW - spacing * 2.0f) / 3.0f;
@@ -74,22 +87,24 @@ static void DrawNumpad(RemoveState& state, float s) {
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {
             if (c > 0) ImGui::SameLine();
-            if (ImGui::Button(kRows[r][c], ImVec2(keyW, keyH))) {
+            char keyId[16];
+            std::snprintf(keyId, sizeof(keyId), "%s##np_%s", kRows[r][c], kRows[r][c]);
+            if (ImGui::Button(keyId, ImVec2(keyW, keyH))) {
                 AppendDigit(state, kRows[r][c][0]);
             }
         }
     }
 
-    if (ImGui::Button("C", ImVec2(keyW, keyH))) {
+    if (ImGui::Button("C##np_clear", ImVec2(keyW, keyH))) {
         state.modelIdBuf[0] = '\0';
         state.inputModelId = 0;
     }
     ImGui::SameLine();
-    if (ImGui::Button("0", ImVec2(keyW, keyH))) {
+    if (ImGui::Button("0##np_0", ImVec2(keyW, keyH))) {
         AppendDigit(state, '0');
     }
     ImGui::SameLine();
-    if (ImGui::Button("<", ImVec2(keyW, keyH))) {
+    if (ImGui::Button("<##np_bs", ImVec2(keyW, keyH))) {
         BackspaceDigit(state);
     }
 
@@ -98,6 +113,8 @@ static void DrawNumpad(RemoveState& state, float s) {
         state.showNumpad = false;
     }
     ImGui::PopStyleColor();
+
+    ImGui::PopID();
 }
 
 // Draws Model ID labels ONLY directly on each projected 3D object/building
@@ -141,18 +158,24 @@ static void DrawRemoveTab(RemoveState& state, const RemoveUiCallbacks& cb, float
 
     ImGui::Separator();
 
-    ImGui::TextColored(kMuted, "Model ID");
+    ImGui::TextColored(kMuted, "Model ID (1 - 25999)");
     const float idBtnW = 90.0f * s;
     const float idBoxW = ImGui::GetContentRegionAvail().x - idBtnW - ImGui::GetStyle().ItemSpacing.x;
     ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.11f, 0.12f, 0.16f, 1.0f), 0.92f));
     const char* idText = (state.modelIdBuf[0] != '\0') ? state.modelIdBuf : "0";
-    if (ImGui::Button(idText, ImVec2(idBoxW, 38.0f * s))) {
+    char idBtnLabel[32];
+    std::snprintf(idBtnLabel, sizeof(idBtnLabel), "%s##model_id_display", idText);
+    if (ImGui::Button(idBtnLabel, ImVec2(idBoxW, 38.0f * s))) {
         state.showNumpad = !state.showNumpad;
     }
     ImGui::PopStyleColor();
     ImGui::SameLine();
-    if (ImGui::Button(state.showNumpad ? "Tutup" : "Angka", ImVec2(idBtnW, 38.0f * s))) {
+    if (ImGui::Button(state.showNumpad ? "Tutup##np_toggle" : "Angka##np_toggle", ImVec2(idBtnW, 38.0f * s))) {
         state.showNumpad = !state.showNumpad;
+    }
+
+    if (state.modelIdBuf[0] != '\0' && state.inputModelId == 0) {
+        ImGui::TextColored(kDanger, "ID di luar batas (1 - 25999)");
     }
 
     if (state.showNumpad) {
@@ -316,6 +339,9 @@ void DrawRemoveObjectUi(RemoveState& state,
                         float displayW,
                         float displayH,
                         float dt) {
+    state.chipRect = {};
+    state.panelRect = {};
+
     if (state.uiMode == UiMode::Hidden) return;
 
     const float s = std::clamp(state.uiScale, 0.85f, 2.20f);
@@ -328,10 +354,16 @@ void DrawRemoveObjectUi(RemoveState& state,
     const float blend = std::clamp(dt * 12.0f, 0.0f, 1.0f);
     state.slideProgress += (target - state.slideProgress) * blend;
 
+    const float hitPad = 6.0f * s;
+
     if (state.uiMode == UiMode::Chip) {
         const float chipW = 104.0f * s;
         const float chipH = 48.0f * s;
-        ImGui::SetNextWindowPos(ImVec2(displayW - chipW - 10.0f, displayH * 0.56f), ImGuiCond_Always);
+        const float chipX = displayW - chipW - 10.0f;
+        const float chipY = displayH * 0.56f;
+        state.chipRect = { true, chipX - hitPad, chipY - hitPad, chipX + chipW + hitPad, chipY + chipH + hitPad };
+
+        ImGui::SetNextWindowPos(ImVec2(chipX, chipY), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(chipW, chipH), ImGuiCond_Always);
         const ImGuiWindowFlags flags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -339,7 +371,7 @@ void DrawRemoveObjectUi(RemoveState& state,
             ImGuiWindowFlags_NoScrollbar;
         if (ImGui::Begin("##DamzRmChip", nullptr, flags)) {
             ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.68f, 0.18f, 0.22f, 1.0f), std::clamp(state.uiOpacity + 0.15f, 0.55f, 0.96f)));
-            if (ImGui::Button("DEL OBJ", ImVec2(-1.0f, -1.0f))) {
+            if (ImGui::Button("DEL OBJ##open_panel", ImVec2(-1.0f, -1.0f))) {
                 state.uiMode = UiMode::Panel;
             }
             ImGui::PopStyleColor();
@@ -351,8 +383,10 @@ void DrawRemoveObjectUi(RemoveState& state,
         const float panelW = std::clamp(displayW * 0.34f * (s / 1.25f), 280.0f, displayW * 0.65f);
         const float panelH = displayH - 20.0f;
         const float xPos = displayW - (panelW + 10.0f) * state.slideProgress;
+        const float yPos = 10.0f;
+        state.panelRect = { true, xPos - hitPad, yPos - hitPad, xPos + panelW + hitPad, yPos + panelH + hitPad };
 
-        ImGui::SetNextWindowPos(ImVec2(xPos, 10.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowPos(ImVec2(xPos, yPos), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(panelW, panelH), ImGuiCond_Always);
         const ImGuiWindowFlags flags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -363,16 +397,16 @@ void DrawRemoveObjectUi(RemoveState& state,
             const float closeSz = 30.0f * s;
             ImGui::SameLine();
             ImGui::SetCursorPosX(panelW - closeSz - 16.0f * s);
-            if (ImGui::Button("X", ImVec2(closeSz, closeSz))) {
+            if (ImGui::Button("X##close_panel", ImVec2(closeSz, closeSz))) {
                 state.uiMode = UiMode::Chip;
             }
 
             const float tabH = 34.0f * s;
-            if (DrawSegTab("Hapus", state.tab == PanelTab::Remove, state.uiOpacity, tabH)) state.tab = PanelTab::Remove;
+            if (DrawSegTab("Hapus##tab_rm", state.tab == PanelTab::Remove, state.uiOpacity, tabH)) state.tab = PanelTab::Remove;
             ImGui::SameLine();
-            if (DrawSegTab("List", state.tab == PanelTab::List, state.uiOpacity, tabH)) state.tab = PanelTab::List;
+            if (DrawSegTab("List##tab_ls", state.tab == PanelTab::List, state.uiOpacity, tabH)) state.tab = PanelTab::List;
             ImGui::SameLine();
-            if (DrawSegTab("UI", state.tab == PanelTab::Settings, state.uiOpacity, tabH)) state.tab = PanelTab::Settings;
+            if (DrawSegTab("UI##tab_ui", state.tab == PanelTab::Settings, state.uiOpacity, tabH)) state.tab = PanelTab::Settings;
             ImGui::Separator();
 
             if (state.tab == PanelTab::Remove) {

@@ -20,7 +20,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.3.0, DamzMods)
+MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.3.1, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -99,7 +99,16 @@ static std::atomic<int64_t> g_lastAutoApplyMs{0};
 static std::atomic<int64_t> g_lastLabelUpdateMs{0};
 static std::atomic<bool> g_hasPlayer{false};
 static std::atomic<bool> g_overlayVisible{false};
-static std::atomic<bool> g_wantCaptureMouse{false};
+constexpr int kMaxFingers = 16;
+static std::mutex g_rectMutex;
+static UiRect g_hitChipRect {};
+static UiRect g_hitPanelRect {};
+static bool g_fingerCaptured[kMaxFingers] = {};
+static int g_uiFingerId = -1;
+
+static bool PointInRect(float x, float y, const UiRect& r) {
+    return r.active && x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+}
 static std::atomic<bool> g_pendingApplyAll{false};
 static std::atomic<uint64_t> g_pendingRestoreRuleId{0};
 static std::atomic<float> g_playerX{0.0f};
@@ -632,9 +641,11 @@ static EGLBoolean HookedEglSwapBuffers(EGLDisplay display, EGLSurface surface) {
             };
             DrawRemoveObjectUi(g_state, g_callbacks,
                                static_cast<float>(w), static_cast<float>(h), io.DeltaTime);
+            std::lock_guard<std::mutex> rlock(g_rectMutex);
+            g_hitChipRect = g_state.chipRect;
+            g_hitPanelRect = g_state.panelRect;
         }
         ImGui::Render();
-        g_wantCaptureMouse.store(io.WantCaptureMouse, std::memory_order_relaxed);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
         glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
@@ -643,7 +654,9 @@ static EGLBoolean HookedEglSwapBuffers(EGLDisplay display, EGLSurface surface) {
         if (prevStencilTest) glEnable(GL_STENCIL_TEST);
         if (prevCullFace) glEnable(GL_CULL_FACE);
     } else if (!inGame) {
-        g_wantCaptureMouse.store(false, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> rlock(g_rectMutex);
+        g_hitChipRect = {};
+        g_hitPanelRect = {};
     }
 #endif
 
@@ -654,18 +667,60 @@ static EGLBoolean HookedEglSwapBuffers(EGLDisplay display, EGLSurface surface) {
 }
 
 static void HookedAndTouchEvent(int type, int fingerId, int x, int y) {
-    if (g_overlayVisible.load(std::memory_order_relaxed) && fingerId == 0) {
-        int action = -1;
-        if (type == kTouchPush) action = 0;
-        else if (type == kTouchRelease) action = 1;
-        else if (type == kTouchMove) action = 2;
+    const bool visible = g_overlayVisible.load(std::memory_order_relaxed);
+    if (!visible) {
+        for (int i = 0; i < kMaxFingers; ++i) g_fingerCaptured[i] = false;
+        g_uiFingerId = -1;
+        if (g_origTouchEvent) {
+            reinterpret_cast<void (*)(int, int, int, int)>(g_origTouchEvent)(type, fingerId, x, y);
+        }
+        return;
+    }
 
-        if (action >= 0) {
-            std::lock_guard<std::mutex> lock(g_touchMutex);
-            if (g_touchQueue.size() < 64) {
-                g_touchQueue.push_back(QueuedTouch{ action, static_cast<float>(x), static_cast<float>(y) });
+    if (fingerId >= 0 && fingerId < kMaxFingers) {
+        const float fx = static_cast<float>(x);
+        const float fy = static_cast<float>(y);
+
+        if (type == kTouchPush) {
+            UiRect chip {}, panel {};
+            {
+                std::lock_guard<std::mutex> rlock(g_rectMutex);
+                chip = g_hitChipRect;
+                panel = g_hitPanelRect;
             }
-            if (g_wantCaptureMouse.load(std::memory_order_relaxed)) {
+            if (PointInRect(fx, fy, chip) || PointInRect(fx, fy, panel)) {
+                g_fingerCaptured[fingerId] = true;
+                if (g_uiFingerId == -1) {
+                    g_uiFingerId = fingerId;
+                    std::lock_guard<std::mutex> lock(g_touchMutex);
+                    if (g_touchQueue.size() < 64) {
+                        g_touchQueue.push_back(QueuedTouch{ 0, fx, fy });
+                    }
+                }
+                // Swallow push inside UI so GTA SA never triggers look-behind or camera tap
+                return;
+            }
+            g_fingerCaptured[fingerId] = false;
+        } else if (type == kTouchMove) {
+            if (g_fingerCaptured[fingerId]) {
+                if (g_uiFingerId == fingerId) {
+                    std::lock_guard<std::mutex> lock(g_touchMutex);
+                    if (g_touchQueue.size() < 64) {
+                        g_touchQueue.push_back(QueuedTouch{ 2, fx, fy });
+                    }
+                }
+                return;
+            }
+        } else if (type == kTouchRelease) {
+            if (g_fingerCaptured[fingerId]) {
+                g_fingerCaptured[fingerId] = false;
+                if (g_uiFingerId == fingerId) {
+                    std::lock_guard<std::mutex> lock(g_touchMutex);
+                    if (g_touchQueue.size() < 64) {
+                        g_touchQueue.push_back(QueuedTouch{ 1, fx, fy });
+                    }
+                    g_uiFingerId = -1;
+                }
                 return;
             }
         }
@@ -691,7 +746,7 @@ ON_MOD_LOAD() {
     const bool loaded = LoadRulesFromJson(g_state.dataRoot, g_state.rules, &g_state.nextRuleId, &loadErr);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.3.0 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.3.1 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);

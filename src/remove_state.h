@@ -24,6 +24,14 @@ struct Vec3 {
     float z = 0.0f;
 };
 
+struct UiRect {
+    bool active = false;
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+};
+
 struct RemoveRule {
     uint64_t id = 0;
     int32_t modelId = 0;
@@ -53,6 +61,10 @@ struct RemoveState {
     UiMode uiMode = UiMode::Chip;
     PanelTab tab = PanelTab::Remove;
     float slideProgress = 0.0f;
+
+    // Exact screen rectangles for touch hit-testing (no camera lock outside UI)
+    UiRect chipRect {};
+    UiRect panelRect {};
 
     // UI appearance
     float uiScale = 1.30f;     // 0.85x - 2.20x
