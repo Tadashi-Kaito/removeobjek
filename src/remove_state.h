@@ -46,7 +46,7 @@ struct ScreenIdLabel {
     float x = 0.0f;
     float y = 0.0f;
     float distance = 0.0f;
-    bool projected = false;
+    bool isBuilding = false;
 };
 
 struct RemoveState {
@@ -55,19 +55,21 @@ struct RemoveState {
     float slideProgress = 0.0f;
 
     // UI appearance
-    float uiScale = 1.35f;     // 0.85x - 2.20x
-    float uiOpacity = 0.74f;   // 0.25 - 1.00
+    float uiScale = 1.30f;     // 0.85x - 2.20x
+    float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Remove input form (simple ID-based workflow)
+    // Remove input form (simple ID-based workflow + on-screen numpad)
     int32_t inputModelId = 1226;
+    char modelIdBuf[12] = "1226";
+    bool showNumpad = false;
     Vec3 inputPos {};
     float inputRadius = 20.0f;
     char inputLabel[64] = {};
 
-    // Show Model ID overlay toggle
+    // Show Model ID overlay toggle (attached directly to each 3D object)
     bool showModelIds = false;
-    float labelDistance = 25.0f;
+    float labelDistance = 28.0f;
     bool autoApply = true;
 
     // Data
@@ -80,6 +82,7 @@ struct RemoveState {
     Vec3 playerPos {};
     bool inGame = false;
     bool hasScreenProj = false;
+    bool hasRangeScan = false;
     size_t hiddenCount = 0;
     std::string dataRoot;
     std::string lastStatus = "Ready";

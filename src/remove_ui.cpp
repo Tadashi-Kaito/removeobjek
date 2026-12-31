@@ -4,6 +4,8 @@
 #include "imgui.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace damz::rmobj {
 namespace {
@@ -16,6 +18,31 @@ const ImVec4 kMuted   = ImVec4(0.620f, 0.650f, 0.730f, 1.00f);
 
 static ImVec4 WithAlpha(const ImVec4& col, float alpha) {
     return ImVec4(col.x, col.y, col.z, std::clamp(alpha, 0.0f, 1.0f));
+}
+
+static void SyncModelIdFromBuf(RemoveState& state) {
+    const int val = std::atoi(state.modelIdBuf);
+    state.inputModelId = (val >= 0 && val < 26000) ? val : 0;
+}
+
+static void AppendDigit(RemoveState& state, char digit) {
+    const size_t len = std::strlen(state.modelIdBuf);
+    if (len == 1 && state.modelIdBuf[0] == '0') {
+        state.modelIdBuf[0] = digit;
+        state.modelIdBuf[1] = '\0';
+    } else if (len < 5) {
+        state.modelIdBuf[len] = digit;
+        state.modelIdBuf[len + 1] = '\0';
+    }
+    SyncModelIdFromBuf(state);
+}
+
+static void BackspaceDigit(RemoveState& state) {
+    const size_t len = std::strlen(state.modelIdBuf);
+    if (len > 0) {
+        state.modelIdBuf[len - 1] = '\0';
+    }
+    SyncModelIdFromBuf(state);
 }
 
 static bool DrawSegTab(const char* label, bool selected, float opacity, float height) {
@@ -32,50 +59,73 @@ static bool DrawSegTab(const char* label, bool selected, float opacity, float he
     return clicked;
 }
 
+static void DrawNumpad(RemoveState& state, float s) {
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float keyW = (availW - spacing * 2.0f) / 3.0f;
+    const float keyH = 38.0f * s;
+
+    static const char* kRows[3][3] = {
+        { "7", "8", "9" },
+        { "4", "5", "6" },
+        { "1", "2", "3" }
+    };
+
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            if (c > 0) ImGui::SameLine();
+            if (ImGui::Button(kRows[r][c], ImVec2(keyW, keyH))) {
+                AppendDigit(state, kRows[r][c][0]);
+            }
+        }
+    }
+
+    if (ImGui::Button("C", ImVec2(keyW, keyH))) {
+        state.modelIdBuf[0] = '\0';
+        state.inputModelId = 0;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("0", ImVec2(keyW, keyH))) {
+        AppendDigit(state, '0');
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("<", ImVec2(keyW, keyH))) {
+        BackspaceDigit(state);
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, 0.85f));
+    if (ImGui::Button("Selesai##np_ok", ImVec2(-1.0f, 34.0f * s))) {
+        state.showNumpad = false;
+    }
+    ImGui::PopStyleColor();
+}
+
+// Draws Model ID labels ONLY directly on each projected 3D object/building
 static void DrawModelIdOverlay(const RemoveState& state, float displayW, float displayH, float s) {
-    if (!state.showModelIds || state.screenLabels.empty()) return;
+    if (!state.showModelIds || !state.hasScreenProj || state.screenLabels.empty()) return;
 
     ImDrawList* draw = ImGui::GetBackgroundDrawList();
     if (!draw) return;
 
-    const ImU32 pillBg = IM_COL32(16, 17, 22, 195);
-    const ImU32 pillBorder = IM_COL32(96, 98, 246, 210);
-    const ImU32 textCol = IM_COL32(246, 247, 250, 255);
+    const ImU32 pillBg     = IM_COL32(16, 17, 22, 195);
+    const ImU32 borderBld  = IM_COL32(96, 98, 246, 220);  // Indigo: rumah/pohon/tembok/pagar
+    const ImU32 borderObj  = IM_COL32(45, 212, 191, 220); // Teal: objek/props
+    const ImU32 textCol    = IM_COL32(246, 247, 250, 255);
 
-    if (state.hasScreenProj) {
-        for (const ScreenIdLabel& lbl : state.screenLabels) {
-            if (!lbl.projected) continue;
-            if (lbl.x < 10.0f || lbl.x > displayW - 10.0f || lbl.y < 10.0f || lbl.y > displayH - 10.0f) continue;
-
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%d", lbl.modelId);
-            const ImVec2 sz = ImGui::CalcTextSize(buf);
-            const float padX = 7.0f * s;
-            const float padY = 3.0f * s;
-            const ImVec2 p0(lbl.x - sz.x * 0.5f - padX, lbl.y - sz.y * 0.5f - padY);
-            const ImVec2 p1(lbl.x + sz.x * 0.5f + padX, lbl.y + sz.y * 0.5f + padY);
-            draw->AddRectFilled(p0, p1, pillBg, 6.0f * s);
-            draw->AddRect(p0, p1, pillBorder, 6.0f * s, 0, 1.2f);
-            draw->AddText(ImVec2(lbl.x - sz.x * 0.5f, lbl.y - sz.y * 0.5f), textCol, buf);
+    for (const ScreenIdLabel& lbl : state.screenLabels) {
+        if (lbl.x < 12.0f || lbl.x > displayW - 12.0f || lbl.y < 12.0f || lbl.y > displayH - 12.0f) {
+            continue;
         }
-    } else {
-        // Fallback compact list at top-left when CalcScreenCoors is unavailable
-        float y = 18.0f * s;
-        const float x = 16.0f * s;
-        int shown = 0;
-        for (const ScreenIdLabel& lbl : state.screenLabels) {
-            if (shown >= 6) break;
-            char buf[48];
-            std::snprintf(buf, sizeof(buf), "ID %d  (%.1fm)", lbl.modelId, lbl.distance);
-            const ImVec2 sz = ImGui::CalcTextSize(buf);
-            const ImVec2 p0(x, y);
-            const ImVec2 p1(x + sz.x + 14.0f * s, y + sz.y + 8.0f * s);
-            draw->AddRectFilled(p0, p1, pillBg, 6.0f * s);
-            draw->AddRect(p0, p1, pillBorder, 6.0f * s, 0, 1.0f);
-            draw->AddText(ImVec2(x + 7.0f * s, y + 4.0f * s), textCol, buf);
-            y += sz.y + 13.0f * s;
-            ++shown;
-        }
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%d", lbl.modelId);
+        const ImVec2 sz = ImGui::CalcTextSize(buf);
+        const float padX = 6.0f * s;
+        const float padY = 2.5f * s;
+        const ImVec2 p0(lbl.x - sz.x * 0.5f - padX, lbl.y - sz.y * 0.5f - padY);
+        const ImVec2 p1(lbl.x + sz.x * 0.5f + padX, lbl.y + sz.y * 0.5f + padY);
+        draw->AddRectFilled(p0, p1, pillBg, 5.0f * s);
+        draw->AddRect(p0, p1, lbl.isBuilding ? borderBld : borderObj, 5.0f * s, 0, 1.3f);
+        draw->AddText(ImVec2(lbl.x - sz.x * 0.5f, lbl.y - sz.y * 0.5f), textCol, buf);
     }
 }
 
@@ -83,7 +133,6 @@ static void DrawRemoveTab(RemoveState& state, const RemoveUiCallbacks& cb, float
     const float btnH = 40.0f * s;
     const float btnAlpha = std::clamp(state.uiOpacity + 0.18f, 0.55f, 0.96f);
 
-    // Simple toggle to show Model IDs in world
     ImGui::Checkbox("Tampilkan ID Model", &state.showModelIds);
     if (state.showModelIds) {
         ImGui::SetNextItemWidth(-1.0f);
@@ -92,26 +141,35 @@ static void DrawRemoveTab(RemoveState& state, const RemoveUiCallbacks& cb, float
 
     ImGui::Separator();
 
-    ImGui::TextColored(kMuted, "Model ID yang mau dihapus");
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputInt("##rm_model_id", &state.inputModelId);
-    if (state.inputModelId < 0) state.inputModelId = 0;
+    ImGui::TextColored(kMuted, "Model ID");
+    const float idBtnW = 90.0f * s;
+    const float idBoxW = ImGui::GetContentRegionAvail().x - idBtnW - ImGui::GetStyle().ItemSpacing.x;
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.11f, 0.12f, 0.16f, 1.0f), 0.92f));
+    const char* idText = (state.modelIdBuf[0] != '\0') ? state.modelIdBuf : "0";
+    if (ImGui::Button(idText, ImVec2(idBoxW, 38.0f * s))) {
+        state.showNumpad = !state.showNumpad;
+    }
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    if (ImGui::Button(state.showNumpad ? "Tutup" : "Angka", ImVec2(idBtnW, 38.0f * s))) {
+        state.showNumpad = !state.showNumpad;
+    }
+
+    if (state.showNumpad) {
+        ImGui::Spacing();
+        DrawNumpad(state, s);
+        ImGui::Separator();
+    }
 
     ImGui::TextColored(kMuted, "Radius Hapus");
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::SliderFloat("##rm_radius", &state.inputRadius, 1.0f, 100.0f, "%.0f m");
 
-    ImGui::TextColored(kMuted, "Posisi (X, Y, Z)");
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::DragFloat3("##rm_pos", &state.inputPos.x, 0.5f, -10000.0f, 10000.0f, "%.1f");
-
+    ImGui::TextColored(kMuted, "Posisi: %.1f, %.1f, %.1f",
+                       state.inputPos.x, state.inputPos.y, state.inputPos.z);
     if (ImGui::Button("Ambil Posisi Player", ImVec2(-1.0f, 36.0f * s)) && cb.onUsePlayerPos) {
         cb.onUsePlayerPos();
     }
-
-    ImGui::TextColored(kMuted, "Catatan (opsional)");
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##rm_label", "Misal: Pohon / Pagar", state.inputLabel, sizeof(state.inputLabel));
 
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.55f, 0.14f, 0.18f, 1.0f), btnAlpha));
@@ -200,8 +258,9 @@ static void DrawSettingsTab(RemoveState& state, float s) {
     ImGui::Separator();
     ImGui::TextColored(kMuted, "Player: %.1f, %.1f, %.1f",
                        state.playerPos.x, state.playerPos.y, state.playerPos.z);
-    ImGui::TextColored(kMuted, "Rule Aktif: %zu | Hidden: %zu", state.rules.size(), state.hiddenCount);
-    ImGui::TextColored(kMuted, "Label 3D: %s", state.hasScreenProj ? "Aktif" : "List sudut kiri");
+    ImGui::TextColored(kMuted, "Rule: %zu | Hidden: %zu", state.rules.size(), state.hiddenCount);
+    ImGui::TextColored(kMuted, "Scan BLD+OBJ: %s", state.hasRangeScan ? "OK" : "Fallback OBJ");
+    ImGui::TextColored(kMuted, "Label 3D: %s", state.hasScreenProj ? "OK" : "Off");
     ImGui::TextColored(kMuted, "Font: %s", state.usingTtfFont ? "Roboto TTF" : "Default");
 
     ImGui::Spacing();
@@ -263,7 +322,6 @@ void DrawRemoveObjectUi(RemoveState& state,
     ImGuiIO& io = ImGui::GetIO();
     io.FontGlobalScale = state.usingTtfFont ? (s / 1.25f) : (s * 1.15f);
 
-    // Draw floating Model ID labels even when panel is minimized to chip
     DrawModelIdOverlay(state, displayW, displayH, s);
 
     const float target = (state.uiMode == UiMode::Panel) ? 1.0f : 0.0f;

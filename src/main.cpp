@@ -20,7 +20,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.2.0, DamzMods)
+MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.3.0, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -58,12 +58,13 @@ struct CachedRemoved {
     void* entityPtr = nullptr;
 };
 
-using FindPlayerPedFn     = void* (*)(int);
-using FindPlayerCoorsFn   = Vec3 (*)(int);
-using CWorldAddRemoveFn   = void (*)(void*);
-using GetPoolObjFn        = void* (*)(int);
-using CalcScreenCoors6Fn  = bool (*)(const Vec3&, Vec3*, float*, float*, bool, bool);
-using CalcScreenCoors4Fn  = bool (*)(const Vec3&, Vec3*, float*, float*);
+using FindPlayerPedFn      = void* (*)(int);
+using FindPlayerCoorsFn    = Vec3 (*)(int);
+using CWorldAddRemoveFn    = void (*)(void*);
+using FindObjectsInRangeFn = void (*)(const Vec3&, float, bool, short*, short, void**, bool, bool, bool, bool, bool);
+using GetPoolObjFn         = void* (*)(int);
+using CalcScreenCoors6Fn   = bool (*)(const Vec3&, Vec3*, float*, float*, bool, bool);
+using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 
 static RemoveState g_state;
 static RemoveUiCallbacks g_callbacks;
@@ -79,17 +80,17 @@ static void* g_origGameProcess = nullptr;
 static void* g_origTouchEvent = nullptr;
 
 // Resolved GTA SA symbols
-static FindPlayerPedFn    g_findPlayerPed = nullptr;
-static FindPlayerCoorsFn  g_findPlayerCoors = nullptr;
-static CWorldAddRemoveFn  g_worldAdd = nullptr;
-static CWorldAddRemoveFn  g_worldRemove = nullptr;
-static GetPoolObjFn       g_getPoolObj = nullptr;
-static RawPool**          g_objectPoolPtr = nullptr;
-static RawPool**          g_buildingPoolPtr = nullptr;
-static CalcScreenCoors6Fn g_calcScreenCoors6 = nullptr;
-static CalcScreenCoors4Fn g_calcScreenCoors4 = nullptr;
-static volatile uint8_t*  g_userPause = nullptr;
-static volatile uint8_t*  g_codePause = nullptr;
+static FindPlayerPedFn      g_findPlayerPed = nullptr;
+static FindPlayerCoorsFn    g_findPlayerCoors = nullptr;
+static CWorldAddRemoveFn    g_worldAdd = nullptr;
+static CWorldAddRemoveFn    g_worldRemove = nullptr;
+static FindObjectsInRangeFn g_findObjectsInRange = nullptr;
+static GetPoolObjFn         g_getPoolObj = nullptr;
+static RawPool**            g_objectPoolPtr = nullptr;
+static CalcScreenCoors6Fn   g_calcScreenCoors6 = nullptr;
+static CalcScreenCoors4Fn   g_calcScreenCoors4 = nullptr;
+static volatile uint8_t*    g_userPause = nullptr;
+static volatile uint8_t*    g_codePause = nullptr;
 
 // Runtime flags
 static bool g_imguiReady = false;
@@ -100,7 +101,6 @@ static std::atomic<bool> g_hasPlayer{false};
 static std::atomic<bool> g_overlayVisible{false};
 static std::atomic<bool> g_wantCaptureMouse{false};
 static std::atomic<bool> g_pendingApplyAll{false};
-static std::atomic<bool> g_pendingScan{false};
 static std::atomic<uint64_t> g_pendingRestoreRuleId{0};
 static std::atomic<float> g_playerX{0.0f};
 static std::atomic<float> g_playerY{0.0f};
@@ -153,7 +153,7 @@ static void InitDataDirectories() {
     g_logPath = g_state.dataRoot + "/DamzRemoveObject.log";
 }
 
-static bool ReadEntityInfoSafe(void* ent, int32_t& outModelId, Vec3& outPos) {
+static bool ReadEntityInfoSafe(void* ent, int32_t& outModelId, Vec3& outPos, bool& outIsBuilding) {
     if (!ent) return false;
     const auto base = reinterpret_cast<uintptr_t>(ent);
     if (base < 0x10000) return false;
@@ -180,6 +180,10 @@ static bool ReadEntityInfoSafe(void* ent, int32_t& outModelId, Vec3& outPos) {
         return false;
     }
     outModelId = modelIdx;
+
+    // CEntity::m_nType is 3-bit field (1 = building, 4 = object, 5 = dummy) near +0x38
+    const uint8_t entType = (*reinterpret_cast<const uint8_t*>(base + 0x38)) & 0x07;
+    outIsBuilding = (entType == 1 || entType == 5);
     return true;
 }
 
@@ -234,6 +238,37 @@ static void RestoreRuleOnGameThread(uint64_t ruleId) {
     }
 }
 
+static void CollectNearbyWorldEntities(const Vec3& center, float radius, std::vector<void*>& outList) {
+    outList.clear();
+    if (g_findObjectsInRange) {
+        void* buf[128] = {};
+        short count = 0;
+        // Include Buildings (houses, trees, walls, fences), Objects (props), and Dummies
+        g_findObjectsInRange(center, radius, false, &count, 128, buf, true, false, false, true, true);
+        if (count > 0) {
+            const int n = std::min<int>(count, 128);
+            outList.reserve(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i) {
+                if (buf[i]) outList.push_back(buf[i]);
+            }
+        }
+        return;
+    }
+
+    // Fallback: object pool only
+    if (g_objectPoolPtr && *g_objectPoolPtr && g_getPoolObj) {
+        RawPool* pool = *g_objectPoolPtr;
+        if (pool->objects && pool->byteMap && pool->size > 0 && pool->size < 20000) {
+            for (int32_t i = 0; i < pool->size; ++i) {
+                if (pool->byteMap[i] & 0x80) continue;
+                const int handle = (i << 8) | (pool->byteMap[i] & 0x7F);
+                void* obj = g_getPoolObj(handle);
+                if (obj) outList.push_back(obj);
+            }
+        }
+    }
+}
+
 static void ApplyAllRulesOnGameThread() {
     if (!g_worldRemove) return;
     std::vector<RemoveRule> activeRules;
@@ -246,47 +281,43 @@ static void ApplyAllRulesOnGameThread() {
     if (activeRules.empty()) return;
 
     size_t newlyRemoved = 0;
-    if (g_objectPoolPtr && *g_objectPoolPtr && g_getPoolObj) {
-        RawPool* pool = *g_objectPoolPtr;
-        if (pool->objects && pool->byteMap && pool->size > 0 && pool->size < 20000) {
-            for (int32_t i = 0; i < pool->size; ++i) {
-                if (pool->byteMap[i] & 0x80) continue;
-                const int handle = (i << 8) | (pool->byteMap[i] & 0x7F);
-                void* obj = g_getPoolObj(handle);
-                if (!obj || g_removedPtrs.count(obj)) continue;
+    std::vector<void*> ents;
 
-                int32_t modelId = 0;
-                Vec3 pos {};
-                if (!ReadEntityInfoSafe(obj, modelId, pos)) continue;
-
-                for (const RemoveRule& r : activeRules) {
-                    if (modelId == r.modelId && Dist3D(pos, r.pos) <= r.radius) {
-                        RemoveEntityByRuleOnGameThread(obj, r.id);
-                        ++newlyRemoved;
-                        break;
-                    }
-                }
+    for (const RemoveRule& r : activeRules) {
+        CollectNearbyWorldEntities(r.pos, r.radius, ents);
+        for (void* ent : ents) {
+            if (!ent || g_removedPtrs.count(ent)) continue;
+            int32_t modelId = 0;
+            Vec3 pos {};
+            bool isBld = false;
+            if (!ReadEntityInfoSafe(ent, modelId, pos, isBld)) continue;
+            if (modelId == r.modelId && Dist3D(pos, r.pos) <= r.radius) {
+                RemoveEntityByRuleOnGameThread(ent, r.id);
+                ++newlyRemoved;
             }
         }
     }
 
     if (newlyRemoved > 0) {
-        WriteLog("ApplyAll removed %zu matching object(s) (total hidden=%zu).",
+        WriteLog("ApplyAll removed %zu entity(ies) (total hidden=%zu).",
                  newlyRemoved, g_removedPtrs.size());
     }
 }
 
 static void UpdateScreenIdLabelsOnGameThread() {
     bool wantLabels = false;
-    float maxDist = 25.0f;
+    float maxDist = 28.0f;
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
         wantLabels = g_state.showModelIds;
         maxDist = g_state.labelDistance;
     }
 
-    if (!wantLabels) {
+    const bool hasProj = (g_calcScreenCoors6 != nullptr) || (g_calcScreenCoors4 != nullptr);
+    if (!wantLabels || !hasProj) {
         std::lock_guard<std::mutex> lock(g_stateMutex);
+        g_state.hasScreenProj = hasProj;
+        g_state.hasRangeScan = (g_findObjectsInRange != nullptr);
         g_state.screenLabels.clear();
         return;
     }
@@ -296,50 +327,39 @@ static void UpdateScreenIdLabelsOnGameThread() {
         g_playerY.load(std::memory_order_relaxed),
         g_playerZ.load(std::memory_order_relaxed)
     };
-    const bool hasProj = (g_calcScreenCoors6 != nullptr) || (g_calcScreenCoors4 != nullptr);
+
+    std::vector<void*> ents;
+    CollectNearbyWorldEntities(p, maxDist, ents);
 
     std::vector<ScreenIdLabel> labels;
-    if (g_objectPoolPtr && *g_objectPoolPtr && g_getPoolObj) {
-        RawPool* pool = *g_objectPoolPtr;
-        if (pool->objects && pool->byteMap && pool->size > 0 && pool->size < 20000) {
-            for (int32_t i = 0; i < pool->size; ++i) {
-                if (pool->byteMap[i] & 0x80) continue;
-                const int handle = (i << 8) | (pool->byteMap[i] & 0x7F);
-                void* obj = g_getPoolObj(handle);
-                if (!obj || g_removedPtrs.count(obj)) continue;
+    labels.reserve(ents.size());
 
-                int32_t modelId = 0;
-                Vec3 pos {};
-                if (!ReadEntityInfoSafe(obj, modelId, pos)) continue;
+    for (void* ent : ents) {
+        if (!ent || g_removedPtrs.count(ent)) continue;
+        int32_t modelId = 0;
+        Vec3 pos {};
+        bool isBld = false;
+        if (!ReadEntityInfoSafe(ent, modelId, pos, isBld)) continue;
 
-                const float d = Dist3D(pos, p);
-                if (d > maxDist) continue;
+        const float d = Dist3D(pos, p);
+        if (d > maxDist) continue;
 
-                ScreenIdLabel item;
-                item.modelId = modelId;
-                item.distance = d;
-                if (hasProj) {
-                    Vec3 scr {};
-                    if (ProjectToScreen(pos, scr) && scr.z > 0.1f) {
-                        item.x = scr.x;
-                        item.y = scr.y;
-                        item.projected = true;
-                        labels.push_back(item);
-                    }
-                } else {
-                    labels.push_back(item);
-                }
-            }
+        // Slightly lift label above base origin so it stays clearly attached to the object
+        const Vec3 anchor { pos.x, pos.y, pos.z + 0.8f };
+        Vec3 scr {};
+        if (ProjectToScreen(anchor, scr) && scr.z > 0.1f) {
+            labels.push_back({ modelId, scr.x, scr.y, d, isBld });
         }
     }
 
     std::sort(labels.begin(), labels.end(), [](const ScreenIdLabel& a, const ScreenIdLabel& b) {
         return a.distance < b.distance;
     });
-    if (labels.size() > 24) labels.resize(24);
+    if (labels.size() > 48) labels.resize(48);
 
     std::lock_guard<std::mutex> lock(g_stateMutex);
     g_state.hasScreenProj = hasProj;
+    g_state.hasRangeScan = (g_findObjectsInRange != nullptr);
     g_state.screenLabels.swap(labels);
 }
 
@@ -373,20 +393,14 @@ static void SetupCallbacks() {
         } else {
             g_state.lastStatus = err;
         }
-        WriteLog("Added rule #%llu model=%d pos=(%.1f,%.1f,%.1f) r=%.1f label='%s'",
+        WriteLog("Added rule #%llu model=%d pos=(%.1f,%.1f,%.1f) r=%.1f",
                  static_cast<unsigned long long>(r.id), r.modelId,
-                 r.pos.x, r.pos.y, r.pos.z, r.radius, r.label.c_str());
+                 r.pos.x, r.pos.y, r.pos.z, r.radius);
         g_pendingApplyAll.store(true, std::memory_order_relaxed);
     };
 
-    g_callbacks.onScanNearby = []() {
-        g_pendingScan.store(true, std::memory_order_relaxed);
-    };
-
-    g_callbacks.onQuickRemoveNearby = [](const NearbyEntity& ent) {
-        g_state.inputModelId = ent.modelId;
-        g_state.inputPos = ent.pos;
-    };
+    g_callbacks.onScanNearby = []() {};
+    g_callbacks.onQuickRemoveNearby = [](const NearbyEntity&) {};
 
     g_callbacks.onToggleRule = [](uint64_t ruleId, bool enabled) {
         for (RemoveRule& r : g_state.rules) {
@@ -519,7 +533,7 @@ static void HookedGameProcess() {
     }
 
     const int64_t lastLbl = g_lastLabelUpdateMs.load(std::memory_order_relaxed);
-    if (now - lastLbl >= 80) {
+    if (now - lastLbl >= 60) {
         g_lastLabelUpdateMs.store(now, std::memory_order_relaxed);
         UpdateScreenIdLabelsOnGameThread();
     }
@@ -677,7 +691,7 @@ ON_MOD_LOAD() {
     const bool loaded = LoadRulesFromJson(g_state.dataRoot, g_state.rules, &g_state.nextRuleId, &loadErr);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.2.0 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.3.0 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -689,26 +703,26 @@ ON_MOD_LOAD() {
 
     const uintptr_t gameLib = aml ? aml->GetLib("libGTASA.so") : 0;
     if (gameLib) {
-        g_findPlayerPed    = reinterpret_cast<FindPlayerPedFn>(aml->GetSym(gameLib, "_Z13FindPlayerPedi"));
-        g_findPlayerCoors  = reinterpret_cast<FindPlayerCoorsFn>(aml->GetSym(gameLib, "_Z15FindPlayerCoorsi"));
-        g_worldAdd         = reinterpret_cast<CWorldAddRemoveFn>(aml->GetSym(gameLib, "_ZN6CWorld3AddEP7CEntity"));
-        g_worldRemove      = reinterpret_cast<CWorldAddRemoveFn>(aml->GetSym(gameLib, "_ZN6CWorld6RemoveEP7CEntity"));
-        g_getPoolObj       = reinterpret_cast<GetPoolObjFn>(aml->GetSym(gameLib, "_ZN6CPools9GetObjectEi"));
-        g_objectPoolPtr    = reinterpret_cast<RawPool**>(aml->GetSym(gameLib, "_ZN6CPools14ms_pObjectPoolE"));
-        g_buildingPoolPtr  = reinterpret_cast<RawPool**>(aml->GetSym(gameLib, "_ZN6CPools16ms_pBuildingPoolE"));
-        g_calcScreenCoors6 = reinterpret_cast<CalcScreenCoors6Fn>(aml->GetSym(gameLib, "_ZN7CSprite15CalcScreenCoorsERK7CVectorPS0_PfS3_bb"));
-        g_calcScreenCoors4 = reinterpret_cast<CalcScreenCoors4Fn>(aml->GetSym(gameLib, "_ZN7CSprite15CalcScreenCoorsERK7CVectorPS0_PfS3_"));
-        g_userPause        = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_UserPauseE"));
-        g_codePause        = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_CodePauseE"));
+        g_findPlayerPed      = reinterpret_cast<FindPlayerPedFn>(aml->GetSym(gameLib, "_Z13FindPlayerPedi"));
+        g_findPlayerCoors    = reinterpret_cast<FindPlayerCoorsFn>(aml->GetSym(gameLib, "_Z15FindPlayerCoorsi"));
+        g_worldAdd           = reinterpret_cast<CWorldAddRemoveFn>(aml->GetSym(gameLib, "_ZN6CWorld3AddEP7CEntity"));
+        g_worldRemove        = reinterpret_cast<CWorldAddRemoveFn>(aml->GetSym(gameLib, "_ZN6CWorld6RemoveEP7CEntity"));
+        g_findObjectsInRange = reinterpret_cast<FindObjectsInRangeFn>(aml->GetSym(gameLib, "_ZN6CWorld18FindObjectsInRangeERK7CVectorfbPssPP7CEntitybbbbb"));
+        g_getPoolObj         = reinterpret_cast<GetPoolObjFn>(aml->GetSym(gameLib, "_ZN6CPools9GetObjectEi"));
+        g_objectPoolPtr      = reinterpret_cast<RawPool**>(aml->GetSym(gameLib, "_ZN6CPools14ms_pObjectPoolE"));
+        g_calcScreenCoors6   = reinterpret_cast<CalcScreenCoors6Fn>(aml->GetSym(gameLib, "_ZN7CSprite15CalcScreenCoorsERK7CVectorPS0_PfS3_bb"));
+        g_calcScreenCoors4   = reinterpret_cast<CalcScreenCoors4Fn>(aml->GetSym(gameLib, "_ZN7CSprite15CalcScreenCoorsERK7CVectorPS0_PfS3_"));
+        g_userPause          = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_UserPauseE"));
+        g_codePause          = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_CodePauseE"));
 
-        WriteLog("Symbols: player=%p coors=%p add=%p rem=%p getObj=%p objPool=%p bldPool=%p proj6=%p proj4=%p uPause=%p cPause=%p",
+        WriteLog("Symbols: player=%p coors=%p add=%p rem=%p range=%p getObj=%p objPool=%p proj6=%p proj4=%p uPause=%p cPause=%p",
                  reinterpret_cast<void*>(g_findPlayerPed),
                  reinterpret_cast<void*>(g_findPlayerCoors),
                  reinterpret_cast<void*>(g_worldAdd),
                  reinterpret_cast<void*>(g_worldRemove),
+                 reinterpret_cast<void*>(g_findObjectsInRange),
                  reinterpret_cast<void*>(g_getPoolObj),
                  reinterpret_cast<void*>(g_objectPoolPtr),
-                 reinterpret_cast<void*>(g_buildingPoolPtr),
                  reinterpret_cast<void*>(g_calcScreenCoors6),
                  reinterpret_cast<void*>(g_calcScreenCoors4),
                  const_cast<const uint8_t*>(g_userPause),

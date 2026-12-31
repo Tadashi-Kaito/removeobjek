@@ -23,7 +23,6 @@ if(EXISTS "${IMGUI_DIR}/imgui.cpp")
     target_sources(DamzRemoveObject64 PRIVATE
         ${IMGUI_DIR}/imgui.cpp
         ${IMGUI_DIR}/imgui_draw.cpp
-        ${IMGUI_DIR}/imgui_tables.cpp
         ${IMGUI_DIR}/imgui_widgets.cpp
         ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
     )
@@ -56,8 +55,15 @@ target_link_libraries(DamzRemoveObject64 PRIVATE
 )
 
 target_compile_options(DamzRemoveObject64 PRIVATE
-    -O2
+    -Os
+    -ffunction-sections
+    -fdata-sections
     -fvisibility=hidden
     -Wall
     -Wextra
+)
+
+target_link_options(DamzRemoveObject64 PRIVATE
+    -Wl,--gc-sections
+    -Wl,--strip-all
 )
