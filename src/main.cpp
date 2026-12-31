@@ -70,6 +70,9 @@ using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 using RequestModelFn       = void (*)(int, int);
 using LoadRequestedFn      = void (*)(bool);
 using ObjectCreateFn       = void* (*)(int, bool);
+using CreateRwObjectFn     = void (*)(void*);
+using EntityDeleteFn       = void (*)(void*);
+constexpr uint64_t kEntityVisibleMask = 1ULL << 7;
 using EntityUpdateFn       = void (*)(void*);
 
 static RemoveState g_state;
@@ -1239,7 +1242,11 @@ ON_MOD_LOAD() {
                  reinterpret_cast<void*>(g_calcScreenCoors6),
                  reinterpret_cast<void*>(g_calcScreenCoors4),
                  const_cast<const uint8_t*>(g_userPause),
-                 const_cast<const uint8_t*>(g_codePause),\n                 reinterpret_cast<void*>(g_objectCreate),\n                 reinterpret_cast<void*>(g_requestModel),\n                 reinterpret_cast<void*>(g_loadRequested),\n                 reinterpret_cast<void*>(g_modelInfoPtrs));
+                 const_cast<const uint8_t*>(g_codePause),
+                 reinterpret_cast<void*>(g_objectCreate),
+                 reinterpret_cast<void*>(g_requestModel),
+                 reinterpret_cast<void*>(g_loadRequested),
+                 reinterpret_cast<void*>(g_modelInfoPtrs));
 
         const uintptr_t procAddr = aml->GetSym(gameLib, "_ZN5CGame7ProcessEv");
         if (procAddr) {
