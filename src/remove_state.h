@@ -21,6 +21,7 @@ enum class PanelTab {
 
 enum class MapView {
     Home = 0,
+    CreateMap,
     ActiveMap,
     Categories,
     Preview,
@@ -96,8 +97,9 @@ struct RemoveState {
     float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Mapping state (v0.4.0)
+    // Mapping state (v0.5.0)
     MapView mapView = MapView::Home;
+    char newMapNameBuf[40] = {};
     std::vector<MapProject> maps;
     uint64_t nextMapId = 1;
     uint64_t nextPlacedObjId = 1;
