@@ -6,19 +6,35 @@
 namespace damz::rmobj {
 
 struct RemoveUiCallbacks {
+    // Object removal callbacks
     std::function<void()> onUsePlayerPos;
     std::function<void()> onAddAndRemove;
     std::function<void()> onScanNearby;
-    std::function<void(const NearbyEntity& ent)> onQuickRemoveNearby;
+    std::function<void(const NearbyEntity&)> onQuickRemoveNearby;
     std::function<void(uint64_t ruleId, bool enabled)> onToggleRule;
     std::function<void(uint64_t ruleId)> onDeleteRule;
     std::function<void()> onApplyAll;
     std::function<void()> onSaveJson;
     std::function<void()> onReloadJson;
     std::function<void()> onClearAll;
+
+    // Mapping / SAMP object spawning callbacks (v0.4.0)
+    std::function<void()> onCreateMap;
+    std::function<void(uint64_t mapId)> onOpenMap;
+    std::function<void(uint64_t mapId)> onDeleteMap;
+    std::function<void()> onSelectCategorySamp;
+    std::function<void(int delta)> onPreviewStep;
+    std::function<void()> onPreviewCancel;
+    std::function<void()> onPreviewPick;
+    std::function<void()> onTransformChanged;
+    std::function<void()> onUsePlayerPosForObject;
+    std::function<void()> onTransformSave;
+    std::function<void()> onTransformCancel;
+    std::function<void(uint64_t objId)> onEditPlacedObject;
+    std::function<void(uint64_t objId)> onDeletePlacedObject;
 };
 
-void ApplyRemoveTheme(float scale = 1.35f, float opacity = 0.74f);
+void ApplyRemoveTheme(float scale, float opacity);
 void DrawRemoveObjectUi(RemoveState& state,
                         const RemoveUiCallbacks& callbacks,
                         float displayW,

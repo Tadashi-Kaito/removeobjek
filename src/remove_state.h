@@ -13,9 +13,18 @@ enum class UiMode {
 };
 
 enum class PanelTab {
-    Remove = 0,
+    Map = 0,
+    Remove,
     List,
     Settings
+};
+
+enum class MapView {
+    Home = 0,
+    ActiveMap,
+    Categories,
+    Preview,
+    Transform
 };
 
 struct Vec3 {
@@ -41,6 +50,22 @@ struct RemoveRule {
     bool enabled = true;
 };
 
+struct PlacedObject {
+    uint64_t id = 0;
+    int32_t modelId = 0;
+    std::string name;
+    std::string category = "SAMP";
+    Vec3 pos {};
+    Vec3 rot {};       // degrees (X, Y, Z)
+    float scale = 1.0f;
+};
+
+struct MapProject {
+    uint64_t id = 0;
+    std::string name;
+    std::vector<PlacedObject> objects;
+};
+
 struct NearbyEntity {
     int32_t modelId = 0;
     Vec3 pos {};
@@ -59,7 +84,7 @@ struct ScreenIdLabel {
 
 struct RemoveState {
     UiMode uiMode = UiMode::Chip;
-    PanelTab tab = PanelTab::Remove;
+    PanelTab tab = PanelTab::Map;
     float slideProgress = 0.0f;
 
     // Exact screen rectangles for touch hit-testing (no camera lock outside UI)
@@ -70,6 +95,21 @@ struct RemoveState {
     float uiScale = 1.30f;     // 0.85x - 2.20x
     float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
+
+    // Mapping state (v0.4.0)
+    MapView mapView = MapView::Home;
+    std::vector<MapProject> maps;
+    uint64_t nextMapId = 1;
+    uint64_t nextPlacedObjId = 1;
+    uint64_t activeMapId = 0;
+    size_t previewIndex = 0;
+    bool editingExistingObj = false;
+    PlacedObject draftObj {};
+    PlacedObject originalEditObj {};
+    std::string mapStatus = "Siap membuat map.";
+    bool hasObjectCreate = false;
+    bool hasStreaming = false;
+    bool hasModelInfoPtrs = false;
 
     // Remove input form (simple ID-based workflow + on-screen numpad)
     int32_t inputModelId = 1226;
