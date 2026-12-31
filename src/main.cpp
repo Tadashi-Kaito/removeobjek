@@ -22,7 +22,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.4.0, DamzMods)
+MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.0, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -720,7 +720,11 @@ static void SetupCallbacks() {
     g_callbacks.onCreateMap = []() {
         MapProject m;
         m.id = g_state.nextMapId++;
-        m.name = "Map " + std::to_string(m.id);
+        std::string entered(g_state.newMapNameBuf);
+        while (!entered.empty() && entered.front() == ' ') entered.erase(entered.begin());
+        while (!entered.empty() && entered.back() == ' ') entered.pop_back();
+        m.name = entered.empty() ? ("Map " + std::to_string(m.id)) : entered;
+        g_state.newMapNameBuf[0] = '\0';
         g_state.maps.push_back(m);
         g_state.activeMapId = m.id;
         g_state.mapView = MapView::ActiveMap;
@@ -1159,7 +1163,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.4.0 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.0 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);

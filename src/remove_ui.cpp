@@ -151,6 +151,92 @@ static bool DrawAxisControl(const char* id, const char* label, float* value, flo
     return changed;
 }
 
+static void AppendMapNameChar(RemoveState& state, char ch) {
+    const size_t len = std::strlen(state.newMapNameBuf);
+    if (len < sizeof(state.newMapNameBuf) - 1) {
+        state.newMapNameBuf[len] = ch;
+        state.newMapNameBuf[len + 1] = '\0';
+    }
+}
+
+static void BackspaceMapNameChar(RemoveState& state) {
+    const size_t len = std::strlen(state.newMapNameBuf);
+    if (len > 0) {
+        state.newMapNameBuf[len - 1] = '\0';
+    }
+}
+
+static void DrawMapNameKeyboard(RemoveState& state, float s) {
+    ImGui::PushID("DamzMapNameKb");
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float keyH = 34.0f * s;
+
+    // Row 1: 1-9, 0 (10 keys)
+    const char* row1 = "1234567890";
+    const float w10 = std::max(20.0f, (availW - spacing * 9.0f) / 10.0f);
+    for (int i = 0; i < 10; ++i) {
+        if (i > 0) ImGui::SameLine();
+        char lbl[16];
+        std::snprintf(lbl, sizeof(lbl), "%c##kb1_%d", row1[i], i);
+        if (ImGui::Button(lbl, ImVec2(w10, keyH))) {
+            AppendMapNameChar(state, row1[i]);
+        }
+    }
+
+    // Row 2: QWERTYUIOP (10 keys)
+    const char* row2 = "QWERTYUIOP";
+    for (int i = 0; i < 10; ++i) {
+        if (i > 0) ImGui::SameLine();
+        char lbl[16];
+        std::snprintf(lbl, sizeof(lbl), "%c##kb2_%d", row2[i], i);
+        if (ImGui::Button(lbl, ImVec2(w10, keyH))) {
+            AppendMapNameChar(state, row2[i]);
+        }
+    }
+
+    // Row 3: ASDFGHJKL (9 keys)
+    const char* row3 = "ASDFGHJKL";
+    const float w9 = std::max(22.0f, (availW - spacing * 8.0f) / 9.0f);
+    for (int i = 0; i < 9; ++i) {
+        if (i > 0) ImGui::SameLine();
+        char lbl[16];
+        std::snprintf(lbl, sizeof(lbl), "%c##kb3_%d", row3[i], i);
+        if (ImGui::Button(lbl, ImVec2(w9, keyH))) {
+            AppendMapNameChar(state, row3[i]);
+        }
+    }
+
+    // Row 4: ZXCVBNM (7 keys)
+    const char* row4 = "ZXCVBNM";
+    const float w7 = std::max(26.0f, (availW - spacing * 6.0f) / 7.0f);
+    for (int i = 0; i < 7; ++i) {
+        if (i > 0) ImGui::SameLine();
+        char lbl[16];
+        std::snprintf(lbl, sizeof(lbl), "%c##kb4_%d", row4[i], i);
+        if (ImGui::Button(lbl, ImVec2(w7, keyH))) {
+            AppendMapNameChar(state, row4[i]);
+        }
+    }
+
+    // Row 5: SPASI | HAPUS | CLEAR
+    const float spaceW = availW * 0.48f;
+    const float actW = std::max(40.0f, (availW - spaceW - spacing * 2.0f) * 0.5f);
+    if (ImGui::Button("SPASI##kb_sp", ImVec2(spaceW, keyH))) {
+        AppendMapNameChar(state, ' ');
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("<##kb_bs", ImVec2(actW, keyH))) {
+        BackspaceMapNameChar(state);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("C##kb_clr", ImVec2(actW, keyH))) {
+        state.newMapNameBuf[0] = '\0';
+    }
+
+    ImGui::PopID();
+}
+
 static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s) {
     const float btnAlpha = std::clamp(state.uiOpacity + 0.18f, 0.55f, 0.96f);
     const float availW = ImGui::GetContentRegionAvail().x;
@@ -160,8 +246,10 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
     if (state.mapView == MapView::Home) {
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
-        if (ImGui::Button("BUAT MAP##btn_create_map", ImVec2(-1.0f, 44.0f * s)) && cb.onCreateMap) {
-            cb.onCreateMap();
+        if (ImGui::Button("BUAT MAP##btn_create_map", ImVec2(-1.0f, 44.0f * s))) {
+            state.newMapNameBuf[0] = '\0';
+            state.mapView = MapView::CreateMap;
+            state.mapStatus = "Ketik nama map (A-Z / 0-9) lalu tekan OKE.";
         }
         ImGui::PopStyleColor(2);
 
@@ -194,6 +282,42 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             }
         }
         ImGui::EndChild();
+        ImGui::TextWrapped("%s", state.mapStatus.c_str());
+        return;
+    }
+
+    if (state.mapView == MapView::CreateMap) {
+        ImGui::Text("Buat Map Baru");
+        ImGui::TextColored(kMuted, "Nama Map (maks 39 karakter):");
+
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.11f, 0.12f, 0.16f, 1.0f), 0.94f));
+        const char* previewText = (state.newMapNameBuf[0] != '\0') ? state.newMapNameBuf : "(Kosong = otomatis Map N)";
+        char dispLabel[64];
+        std::snprintf(dispLabel, sizeof(dispLabel), "%s##map_name_display", previewText);
+        ImGui::Button(dispLabel, ImVec2(-1.0f, 38.0f * s));
+        ImGui::PopStyleColor();
+
+        ImGui::Spacing();
+        DrawMapNameKeyboard(state, s);
+        ImGui::Spacing();
+        ImGui::Separator();
+
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("OKE##create_map_ok", ImVec2(halfW, 42.0f * s)) && cb.onCreateMap) {
+            cb.onCreateMap();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.12f, 0.15f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+        if (ImGui::Button("BATAL##create_map_cancel", ImVec2(halfW, 42.0f * s))) {
+            state.newMapNameBuf[0] = '\0';
+            state.mapView = MapView::Home;
+            state.mapStatus = "Batal membuat map baru.";
+        }
+        ImGui::PopStyleColor(2);
+
         ImGui::TextWrapped("%s", state.mapStatus.c_str());
         return;
     }
@@ -369,6 +493,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
     }
 }
 
+// Draws Model ID labels ONLY directly on each projected 3D object/building
 static void DrawModelIdOverlay(const RemoveState& state, float displayW, float displayH, float s) {
     if (!state.showModelIds || !state.hasScreenProj || state.screenLabels.empty()) return;
 
