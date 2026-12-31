@@ -70,9 +70,7 @@ using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 using RequestModelFn       = void (*)(int, int);
 using LoadRequestedFn      = void (*)(bool);
 using ObjectCreateFn       = void* (*)(int, bool);
-using CreateRwObjectFn     = void (*)(void*);
 using EntityDeleteFn       = void (*)(void*);
-constexpr uint64_t kEntityVisibleMask = 1ULL << 7;
 using EntityUpdateFn       = void (*)(void*);
 
 static RemoveState g_state;
@@ -315,60 +313,62 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
 
 static void DespawnEntityOnGameThread(void* ent) {
     if (!ent) return;
-    if (g_worldRemove) g_worldRemove(ent);
+    if (!g_worldRemove) {
+        WriteLog("WARN: cannot despawn owned object %p because CWorld::Remove is unavailable.", ent);
+        return;
+    }
+
+    // This helper is only used for entities created by this plugin.
+    // Match GTA's delete-object sequence: remove from CWorld, then invoke
+    // the virtual deleting destructor so the CObject pool slot is returned.
+    g_worldRemove(ent);
+    auto** vtable = *reinterpret_cast<void***>(ent);
+    if (vtable && vtable[1]) {
+        reinterpret_cast<EntityDeleteFn>(vtable[1])(ent);
+    } else {
+        WriteLog("WARN: CObject deleting destructor unavailable for entity %p.", ent);
+    }
 }
 
 static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outStatus) {
-    if (!g_objectCreate || !g_worldAdd) {
-        WriteLog("Spawn blocked: CObject::Create=%p CWorld::Add=%p",
+    if (!g_objectCreate || !g_worldAdd || !g_worldRemove ||
+        !g_requestModel || !g_modelInfoPtrs) {
+        WriteLog("Spawn blocked: create=%p add=%p remove=%p request=%p modelInfo=%p",
                  reinterpret_cast<void*>(g_objectCreate),
-                 reinterpret_cast<void*>(g_worldAdd));
-        outStatus = "Simbol spawn objek belum tersedia di game ini.";
-        return nullptr;
-    }
-    if (g_requestModel && g_loadRequested) {
-        g_requestModel(obj.modelId, 2);
-        g_loadRequested(false);
-    }
-    if (!IsModelLoadedInGameInfo(obj.modelId)) {
-        WriteLog("Spawn blocked: model info missing for ID %d.", obj.modelId);
-        outStatus = "Aset SAMP ID " + std::to_string(obj.modelId) + " belum terpasang di game.";
+                 reinterpret_cast<void*>(g_worldAdd),
+                 reinterpret_cast<void*>(g_worldRemove),
+                 reinterpret_cast<void*>(g_requestModel),
+                 reinterpret_cast<void*>(g_modelInfoPtrs));
+        outStatus = "Sistem spawn atau streaming objek belum tersedia di game ini.";
         return nullptr;
     }
 
-    // Android 2.10 exports CObject::Create(int, bool), not Create(int).
-    // The factory can leave the RenderWare instance uncreated; initialize it
-    // before inserting the entity into CWorld.
-    void* ent = g_objectCreate(obj.modelId, true);
-    if (!ent) {
-        WriteLog("CObject::Create failed for model ID %d.", obj.modelId);
-        outStatus = "Gagal spawn model ID " + std::to_string(obj.modelId) + ".";
+    if (obj.modelId <= 0 || obj.modelId >= 26000 ||
+        !IsModelLoadedInGameInfo(obj.modelId)) {
+        WriteLog("Spawn blocked: model info missing or invalid for ID %d.", obj.modelId);
+        outStatus = "Model SA-MP ID " + std::to_string(obj.modelId) + " belum terdaftar di game.";
         return nullptr;
     }
 
-    const uintptr_t base = reinterpret_cast<uintptr_t>(ent);
-    auto** vtable = *reinterpret_cast<void***>(ent);
-    auto* rwObject = reinterpret_cast<void**>(base + 0x20);
-    auto* entityFlags = reinterpret_cast<uint64_t*>(base + 0x28);
-    if (entityFlags) *entityFlags |= kEntityVisibleMask;
-    if (rwObject && !*rwObject && vtable && vtable[8]) {
-        reinterpret_cast<CreateRwObjectFn>(vtable[8])(ent);
-    }
+    // Match GTA SA 2.10's normal script-object lifecycle:
+    // request the model, create CObject without a RenderWare instance,
+    // set its transform, then add it to CWorld. The streaming/renderer
+    // creates the RW instance after the model has actually finished loading.
+    // Do not call LoadAllRequestedModels or CEntity::CreateRwObject here;
+    // forcing either from CGame::Process can enter the renderer too early.
+    g_requestModel(obj.modelId, 2); // STRFLAG_DONTDELETE
 
-    if (!rwObject || !*rwObject) {
-        WriteLog("CObject::CreateRwObject failed for model ID %d (entity=%p).", obj.modelId, ent);
-        // Entity is not in CWorld yet; release its pool slot via its destructor.
-        if (vtable && vtable[1]) {
-            reinterpret_cast<EntityDeleteFn>(vtable[1])(ent);
-        }
-        outStatus = "Model ID " + std::to_string(obj.modelId) + " gagal membuat objek 3D.";
+    void* ent = g_objectCreate(obj.modelId, false);
+    if (!ent || reinterpret_cast<uintptr_t>(ent) < 0x10000) {
+        WriteLog("CObject::Create failed for model ID %d (entity=%p).", obj.modelId, ent);
+        outStatus = "Gagal membuat objek model ID " + std::to_string(obj.modelId) + ".";
         return nullptr;
     }
 
     ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale);
     g_worldAdd(ent);
-    WriteLog("Spawned SAMP object ID %d (%s) at (%.2f, %.2f, %.2f), entity=%p rw=%p.",
-             obj.modelId, obj.name.c_str(), obj.pos.x, obj.pos.y, obj.pos.z, ent, *rwObject);
+    WriteLog("Queued SA-MP object ID %d (%s) into CWorld at (%.2f, %.2f, %.2f), entity=%p.",
+             obj.modelId, obj.name.c_str(), obj.pos.x, obj.pos.y, obj.pos.z, ent);
     outStatus = "Spawn OK: ID " + std::to_string(obj.modelId) + " (" + obj.name + ")";
     return ent;
 }
