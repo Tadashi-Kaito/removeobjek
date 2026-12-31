@@ -4,7 +4,6 @@
 #include "imgui.h"
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
 
 namespace damz::rmobj {
 namespace {
@@ -33,64 +32,97 @@ static bool DrawSegTab(const char* label, bool selected, float opacity, float he
     return clicked;
 }
 
+static void DrawModelIdOverlay(const RemoveState& state, float displayW, float displayH, float s) {
+    if (!state.showModelIds || state.screenLabels.empty()) return;
+
+    ImDrawList* draw = ImGui::GetBackgroundDrawList();
+    if (!draw) return;
+
+    const ImU32 pillBg = IM_COL32(16, 17, 22, 195);
+    const ImU32 pillBorder = IM_COL32(96, 98, 246, 210);
+    const ImU32 textCol = IM_COL32(246, 247, 250, 255);
+
+    if (state.hasScreenProj) {
+        for (const ScreenIdLabel& lbl : state.screenLabels) {
+            if (!lbl.projected) continue;
+            if (lbl.x < 10.0f || lbl.x > displayW - 10.0f || lbl.y < 10.0f || lbl.y > displayH - 10.0f) continue;
+
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%d", lbl.modelId);
+            const ImVec2 sz = ImGui::CalcTextSize(buf);
+            const float padX = 7.0f * s;
+            const float padY = 3.0f * s;
+            const ImVec2 p0(lbl.x - sz.x * 0.5f - padX, lbl.y - sz.y * 0.5f - padY);
+            const ImVec2 p1(lbl.x + sz.x * 0.5f + padX, lbl.y + sz.y * 0.5f + padY);
+            draw->AddRectFilled(p0, p1, pillBg, 6.0f * s);
+            draw->AddRect(p0, p1, pillBorder, 6.0f * s, 0, 1.2f);
+            draw->AddText(ImVec2(lbl.x - sz.x * 0.5f, lbl.y - sz.y * 0.5f), textCol, buf);
+        }
+    } else {
+        // Fallback compact list at top-left when CalcScreenCoors is unavailable
+        float y = 18.0f * s;
+        const float x = 16.0f * s;
+        int shown = 0;
+        for (const ScreenIdLabel& lbl : state.screenLabels) {
+            if (shown >= 6) break;
+            char buf[48];
+            std::snprintf(buf, sizeof(buf), "ID %d  (%.1fm)", lbl.modelId, lbl.distance);
+            const ImVec2 sz = ImGui::CalcTextSize(buf);
+            const ImVec2 p0(x, y);
+            const ImVec2 p1(x + sz.x + 14.0f * s, y + sz.y + 8.0f * s);
+            draw->AddRectFilled(p0, p1, pillBg, 6.0f * s);
+            draw->AddRect(p0, p1, pillBorder, 6.0f * s, 0, 1.0f);
+            draw->AddText(ImVec2(x + 7.0f * s, y + 4.0f * s), textCol, buf);
+            y += sz.y + 13.0f * s;
+            ++shown;
+        }
+    }
+}
+
 static void DrawRemoveTab(RemoveState& state, const RemoveUiCallbacks& cb, float s) {
-    const float btnH = 38.0f * s;
+    const float btnH = 40.0f * s;
     const float btnAlpha = std::clamp(state.uiOpacity + 0.18f, 0.55f, 0.96f);
 
-    ImGui::TextColored(kMuted, "Model ID");
+    // Simple toggle to show Model IDs in world
+    ImGui::Checkbox("Tampilkan ID Model", &state.showModelIds);
+    if (state.showModelIds) {
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##lbl_dist", &state.labelDistance, 8.0f, 80.0f, "Jarak ID: %.0f m");
+    }
+
+    ImGui::Separator();
+
+    ImGui::TextColored(kMuted, "Model ID yang mau dihapus");
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputInt("##rm_model_id", &state.inputModelId);
     if (state.inputModelId < 0) state.inputModelId = 0;
 
-    ImGui::TextColored(kMuted, "Koordinat (X, Y, Z)");
+    ImGui::TextColored(kMuted, "Radius Hapus");
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##rm_radius", &state.inputRadius, 1.0f, 100.0f, "%.0f m");
+
+    ImGui::TextColored(kMuted, "Posisi (X, Y, Z)");
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::DragFloat3("##rm_pos", &state.inputPos.x, 0.5f, -10000.0f, 10000.0f, "%.1f");
 
-    if (ImGui::Button("Ambil Posisi Player", ImVec2(-1.0f, 34.0f * s)) && cb.onUsePlayerPos) {
+    if (ImGui::Button("Ambil Posisi Player", ImVec2(-1.0f, 36.0f * s)) && cb.onUsePlayerPos) {
         cb.onUsePlayerPos();
     }
 
-    ImGui::TextColored(kMuted, "Radius Hapus");
+    ImGui::TextColored(kMuted, "Catatan (opsional)");
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::SliderFloat("##rm_radius", &state.inputRadius, 1.0f, 100.0f, "%.1f m");
-
-    ImGui::TextColored(kMuted, "Catatan / Label");
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##rm_label", "Contoh: Pohon / Pagar", state.inputLabel, sizeof(state.inputLabel));
+    ImGui::InputTextWithHint("##rm_label", "Misal: Pohon / Pagar", state.inputLabel, sizeof(state.inputLabel));
 
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.45f, 0.12f, 0.15f, 1.0f), btnAlpha));
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.55f, 0.14f, 0.18f, 1.0f), btnAlpha));
     ImGui::PushStyleColor(ImGuiCol_Text, kText);
-    if (ImGui::Button("HAPUS OBJEK", ImVec2(-1.0f, btnH + 4.0f * s)) && cb.onAddAndRemove) {
+    if (ImGui::Button("HAPUS OBJEK", ImVec2(-1.0f, btnH + 6.0f * s)) && cb.onAddAndRemove) {
         cb.onAddAndRemove();
     }
     ImGui::PopStyleColor(2);
 
     ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::TextColored(kMuted, "Scan Objek Sekitar (%.0f m)", state.scanRadius);
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::SliderFloat("##scan_rad", &state.scanRadius, 5.0f, 80.0f, "%.0f m");
-    if (ImGui::Button("Scan Sekitar Player", ImVec2(-1.0f, 34.0f * s)) && cb.onScanNearby) {
-        cb.onScanNearby();
-    }
-
-    ImGui::BeginChild("##nearby_list", ImVec2(0, 0), false);
-    if (state.nearby.empty()) {
-        ImGui::TextColored(kMuted, "Belum ada hasil scan.");
-    } else {
-        for (size_t i = 0; i < state.nearby.size(); ++i) {
-            const NearbyEntity& ent = state.nearby[i];
-            char row[128];
-            std::snprintf(row, sizeof(row), "[%s %d] %.1fm##near_%zu",
-                          ent.isBuilding ? "BLD" : "OBJ",
-                          ent.modelId, ent.distance, i);
-            if (ImGui::Button(row, ImVec2(-1.0f, 32.0f * s)) && cb.onQuickRemoveNearby) {
-                cb.onQuickRemoveNearby(ent);
-            }
-        }
-    }
-    ImGui::EndChild();
+    ImGui::TextWrapped("%s", state.lastStatus.c_str());
 }
 
 static void DrawListTab(RemoveState& state, const RemoveUiCallbacks& cb, float s) {
@@ -137,7 +169,7 @@ static void DrawListTab(RemoveState& state, const RemoveUiCallbacks& cb, float s
                 cb.onDeleteRule(r.id);
             }
             ImGui::PopStyleColor();
-            ImGui::TextColored(kMuted, "  pos: %.1f, %.1f, %.1f", r.pos.x, r.pos.y, r.pos.z);
+            ImGui::TextColored(kMuted, "  %.1f, %.1f, %.1f", r.pos.x, r.pos.y, r.pos.z);
             ImGui::Separator();
 
             ImGui::PopID();
@@ -147,34 +179,33 @@ static void DrawListTab(RemoveState& state, const RemoveUiCallbacks& cb, float s
 }
 
 static void DrawSettingsTab(RemoveState& state, float s) {
-    ImGui::TextColored(kMuted, "Ukuran Menu (Scale)");
+    ImGui::TextColored(kMuted, "Ukuran Menu");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::SliderFloat("##rm_scale", &state.uiScale, 0.85f, 2.20f, "%.2fx")) {
         ApplyRemoveTheme(state.uiScale, state.uiOpacity);
     }
 
     ImGui::Spacing();
-    ImGui::TextColored(kMuted, "Transparansi (Opacity)");
+    ImGui::TextColored(kMuted, "Transparansi");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::SliderFloat("##rm_opacity", &state.uiOpacity, 0.25f, 1.00f, "%.0f%%")) {
         ApplyRemoveTheme(state.uiScale, state.uiOpacity);
     }
 
     ImGui::Spacing();
+    ImGui::Checkbox("Tampilkan ID Model", &state.showModelIds);
     ImGui::Checkbox("Auto-Apply Saat Streaming", &state.autoApply);
 
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored(kMuted, "Player: %.1f, %.1f, %.1f",
                        state.playerPos.x, state.playerPos.y, state.playerPos.z);
-    ImGui::TextColored(kMuted, "Rule Aktif: %zu", state.rules.size());
-    ImGui::TextColored(kMuted, "Disembunyikan: %zu", state.hiddenCount);
+    ImGui::TextColored(kMuted, "Rule Aktif: %zu | Hidden: %zu", state.rules.size(), state.hiddenCount);
+    ImGui::TextColored(kMuted, "Label 3D: %s", state.hasScreenProj ? "Aktif" : "List sudut kiri");
     ImGui::TextColored(kMuted, "Font: %s", state.usingTtfFont ? "Roboto TTF" : "Default");
-    ImGui::Spacing();
-    ImGui::TextWrapped("Status: %s", state.lastStatus.c_str());
 
     ImGui::Spacing();
-    if (ImGui::Button("Tutup Panel (Chip)", ImVec2(-1.0f, 36.0f * s))) {
+    if (ImGui::Button("Tutup Panel", ImVec2(-1.0f, 36.0f * s))) {
         state.uiMode = UiMode::Chip;
     }
 }
@@ -232,6 +263,9 @@ void DrawRemoveObjectUi(RemoveState& state,
     ImGuiIO& io = ImGui::GetIO();
     io.FontGlobalScale = state.usingTtfFont ? (s / 1.25f) : (s * 1.15f);
 
+    // Draw floating Model ID labels even when panel is minimized to chip
+    DrawModelIdOverlay(state, displayW, displayH, s);
+
     const float target = (state.uiMode == UiMode::Panel) ? 1.0f : 0.0f;
     const float blend = std::clamp(dt * 12.0f, 0.0f, 1.0f);
     state.slideProgress += (target - state.slideProgress) * blend;
@@ -256,7 +290,7 @@ void DrawRemoveObjectUi(RemoveState& state,
     }
 
     if (state.slideProgress > 0.02f) {
-        const float panelW = std::clamp(displayW * 0.35f * (s / 1.25f), 290.0f, displayW * 0.65f);
+        const float panelW = std::clamp(displayW * 0.34f * (s / 1.25f), 280.0f, displayW * 0.65f);
         const float panelH = displayH - 20.0f;
         const float xPos = displayW - (panelW + 10.0f) * state.slideProgress;
 

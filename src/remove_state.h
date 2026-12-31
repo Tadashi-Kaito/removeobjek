@@ -41,6 +41,14 @@ struct NearbyEntity {
     void* ptr = nullptr;
 };
 
+struct ScreenIdLabel {
+    int32_t modelId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float distance = 0.0f;
+    bool projected = false;
+};
+
 struct RemoveState {
     UiMode uiMode = UiMode::Chip;
     PanelTab tab = PanelTab::Remove;
@@ -51,22 +59,27 @@ struct RemoveState {
     float uiOpacity = 0.74f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Remove input form
+    // Remove input form (simple ID-based workflow)
     int32_t inputModelId = 1226;
     Vec3 inputPos {};
-    float inputRadius = 15.0f;
+    float inputRadius = 20.0f;
     char inputLabel[64] = {};
-    float scanRadius = 35.0f;
+
+    // Show Model ID overlay toggle
+    bool showModelIds = false;
+    float labelDistance = 25.0f;
     bool autoApply = true;
 
     // Data
     std::vector<RemoveRule> rules;
     std::vector<NearbyEntity> nearby;
+    std::vector<ScreenIdLabel> screenLabels;
     uint64_t nextRuleId = 1;
 
     // Diagnostics
     Vec3 playerPos {};
     bool inGame = false;
+    bool hasScreenProj = false;
     size_t hiddenCount = 0;
     std::string dataRoot;
     std::string lastStatus = "Ready";
