@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <initializer_list>
 #include <mutex>
 #include <sys/stat.h>
 #include <unordered_map>
@@ -22,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.6, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.7, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -226,7 +227,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.5.6 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.5.7 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -707,6 +708,71 @@ static void UpdateScreenIdLabelsOnGameThread() {
     g_state.screenLabels.swap(labels);
 }
 
+static bool ContainsAnyCI(const char* text, std::initializer_list<const char*> keys) {
+    if (!text) return false;
+    std::string lower;
+    for (const char* p = text; *p; ++p) {
+        char c = *p;
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        lower.push_back(c);
+    }
+    for (const char* k : keys) {
+        if (lower.find(k) != std::string::npos) return true;
+    }
+    return false;
+}
+
+static ObjectSubCategory ClassifySampObjectName(const char* name) {
+    if (ContainsAnyCI(name, {"wall", "tembok", "brick", "barrier", "block", "concrete"}))
+        return ObjectSubCategory::Wall;
+    if (ContainsAnyCI(name, {"door", "gate", "pintu", "garage", "shutter", "lift"}))
+        return ObjectSubCategory::Door;
+    if (ContainsAnyCI(name, {"window", "glass", "pane", "jendela"}))
+        return ObjectSubCategory::Window;
+    if (ContainsAnyCI(name, {"fence", "rail", "pagar", "hedge", "bollard", "cone", "guard"}))
+        return ObjectSubCategory::Fence;
+    if (ContainsAnyCI(name, {"floor", "roof", "tile", "slab", "deck", "road", "bridge", "ramp", "stair", "step", "platform", "plaza", "pave", "asphalt"}))
+        return ObjectSubCategory::FloorRoad;
+    if (ContainsAnyCI(name, {"build", "house", "shop", "shed", "hut", "tower", "office", "hall", "pillar", "column", "arch", "tunnel", "bunker"}))
+        return ObjectSubCategory::Building;
+    if (ContainsAnyCI(name, {"tree", "palm", "bush", "plant", "flower", "grass", "ivy", "rock", "stone", "leaf", "wood", "log", "cactus"}))
+        return ObjectSubCategory::Nature;
+    if (ContainsAnyCI(name, {"light", "lamp", "neon", "glow", "beam", "torch", "candle", "lantern", "fire", "smoke", "spark", "disco", "spot"}))
+        return ObjectSubCategory::Light;
+    if (ContainsAnyCI(name, {"chair", "table", "desk", "bed", "sofa", "couch", "bench", "shelf", "cabinet", "wardrobe", "fridge", "stove", "toilet", "bath", "sink", "tv", "pc", "monitor", "stool", "rack", "crate", "box", "barrel", "drum"}))
+        return ObjectSubCategory::Furniture;
+    return ObjectSubCategory::Other;
+}
+
+static ObjectSubCategory ClassifyGtaObjectId(int32_t id) {
+    if ((id >= 615 && id <= 906) || (id >= 3277 && id <= 3534))
+        return ObjectSubCategory::Nature;
+    if ((id >= 1211 && id <= 1236) || (id >= 1283 && id <= 1298) ||
+        (id >= 1350 && id <= 1352) || (id >= 3460 && id <= 3473) || (id >= 3516 && id <= 3524))
+        return ObjectSubCategory::Light;
+    if (id == 1649 || (id >= 3850 && id <= 3879) || (id >= 19466 && id <= 19490))
+        return ObjectSubCategory::Window;
+    if ((id >= 966 && id <= 989) || (id >= 1491 && id <= 1569) ||
+        (id >= 2927 && id <= 2962) || (id >= 3029 && id <= 3037) || (id >= 3089 && id <= 3099))
+        return ObjectSubCategory::Door;
+    if ((id >= 970 && id <= 998) || (id >= 1407 && id <= 1483) || id == 3276 ||
+        (id >= 3280 && id <= 3294) || (id >= 3400 && id <= 3424) || id == 3749)
+        return ObjectSubCategory::Fence;
+    if ((id >= 2910 && id <= 2926) || (id >= 2995 && id <= 3028) || (id >= 3045 && id <= 3088) ||
+        (id >= 8600 && id <= 8661) || (id >= 9800 && id <= 9899))
+        return ObjectSubCategory::Wall;
+    if (id == 3095 || id == 3458 || (id >= 4550 && id <= 4999) ||
+        (id >= 6900 && id <= 7199) || (id >= 8400 && id <= 8599))
+        return ObjectSubCategory::FloorRoad;
+    if ((id >= 1400 && id <= 1675) || (id >= 1700 && id <= 1830) || (id >= 1900 && id <= 2881))
+        return ObjectSubCategory::Furniture;
+    if ((id >= 3535 && id <= 3849) || (id >= 3880 && id <= 4549) ||
+        (id >= 5000 && id <= 6899) || (id >= 7200 && id <= 8399) ||
+        (id >= 8662 && id <= 9799) || (id >= 9900 && id <= 18448))
+        return ObjectSubCategory::Building;
+    return ObjectSubCategory::Other;
+}
+
 static void RefreshRegisteredCatalogsOnGameThread() {
     if (!g_modelInfoPtrs) return;
     std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -714,10 +780,17 @@ static void RefreshRegisteredCatalogsOnGameThread() {
 
     std::vector<int32_t> gtaIds;
     gtaIds.reserve(4096);
+    for (size_t i = 0; i < static_cast<size_t>(ObjectSubCategory::Count); ++i) {
+        g_state.gtaCatCounts[i] = 0;
+        g_state.sampCatCounts[i] = 0;
+    }
+
     // Scan real registered GTA SA object/vegetation/prop/building slots (skip peds 0..311 and vehicles 400..611)
     for (int32_t id = 615; id < 20000; ++id) {
         if (g_modelInfoPtrs[id] != nullptr) {
             gtaIds.push_back(id);
+            g_state.gtaCatCounts[static_cast<size_t>(ObjectSubCategory::All)]++;
+            g_state.gtaCatCounts[static_cast<size_t>(ClassifyGtaObjectId(id))]++;
         }
     }
 
@@ -728,6 +801,18 @@ static void RefreshRegisteredCatalogsOnGameThread() {
         const int32_t mid = static_cast<int32_t>(sampCat[i].modelId);
         if (mid > 0 && mid < 26000 && g_modelInfoPtrs[mid] != nullptr) {
             sampReg.push_back(i);
+        }
+    }
+    // Count SA-MP categories over registered IDs if any, otherwise full catalog for browsing
+    if (!sampReg.empty()) {
+        for (size_t idx : sampReg) {
+            g_state.sampCatCounts[static_cast<size_t>(ObjectSubCategory::All)]++;
+            g_state.sampCatCounts[static_cast<size_t>(ClassifySampObjectName(sampCat[idx].name))]++;
+        }
+    } else {
+        for (size_t i = 0; i < sampCat.size(); ++i) {
+            g_state.sampCatCounts[static_cast<size_t>(ObjectSubCategory::All)]++;
+            g_state.sampCatCounts[static_cast<size_t>(ClassifySampObjectName(sampCat[i].name))]++;
         }
     }
 
@@ -855,7 +940,7 @@ static void SetupCallbacks() {
         g_state.lastStatus = "Semua rule dihapus.";
     };
 
-    // --- Mapping Object Spawn Callbacks (v0.5.3: live GTA SA + SA-MP catalog) ---
+    // --- Mapping Object Spawn Callbacks (v0.5.7: sub-categories) ---
     auto makePreviewObj = [](size_t idx) -> PlacedObject {
         PlacedObject po;
         po.id = 0;
@@ -867,16 +952,26 @@ static void SetupCallbacks() {
         po.rot = { 0.0f, 0.0f, 0.0f };
         po.scale = 1.0f;
 
-        if (g_state.catalogMode == CatalogMode::GtaSa && !g_state.gtaObjectIds.empty()) {
-            const size_t safeIdx = idx % g_state.gtaObjectIds.size();
-            const int32_t mid = g_state.gtaObjectIds[safeIdx];
-            po.modelId = mid;
-            po.name = "GTA Object " + std::to_string(mid);
-            po.category = "GTA";
-            return po;
+        if (g_state.catalogMode == CatalogMode::GtaSa) {
+            const auto& list = !g_state.filteredGtaIds.empty() ? g_state.filteredGtaIds : g_state.gtaObjectIds;
+            if (!list.empty()) {
+                const int32_t mid = list[idx % list.size()];
+                po.modelId = mid;
+                po.name = std::string(GetSubCategoryLabel(ClassifyGtaObjectId(mid))) + " #" + std::to_string(mid);
+                po.category = "GTA";
+                return po;
+            }
         }
 
         const auto& sampCat = GetSampCatalog();
+        if (!g_state.filteredSampIndices.empty()) {
+            const size_t safeIdx = g_state.filteredSampIndices[idx % g_state.filteredSampIndices.size()];
+            const SampObjectEntry& def = sampCat[safeIdx];
+            po.modelId = static_cast<int32_t>(def.modelId);
+            po.name = def.name;
+            po.category = "SAMP";
+            return po;
+        }
         if (!g_state.sampRegisteredIndices.empty()) {
             const size_t safeIdx = g_state.sampRegisteredIndices[idx % g_state.sampRegisteredIndices.size()];
             const SampObjectEntry& def = sampCat[safeIdx];
@@ -950,31 +1045,60 @@ static void SetupCallbacks() {
         g_state.mapStatus = "Map dihapus.";
     };
 
-    g_callbacks.onSelectCategoryGta = [makePreviewObj]() {
+    g_callbacks.onSelectCategoryGta = []() {
         g_state.catalogMode = CatalogMode::GtaSa;
-        size_t startIdx = 0;
-        for (size_t i = 0; i < g_state.gtaObjectIds.size(); ++i) {
-            if (g_state.gtaObjectIds[i] >= 1226) {
-                startIdx = i;
-                break;
-            }
-        }
-        g_state.previewIndex = startIdx;
-        g_state.editingExistingObj = false;
         if (g_state.gtaObjectIds.empty()) {
             g_state.mapStatus = "Daftar objek GTA SA belum siap, coba beberapa detik lagi.";
             return;
         }
-        g_state.draftObj = makePreviewObj(g_state.previewIndex);
-        g_state.mapView = MapView::Preview;
-        g_state.mapStatus = "Preview: " + g_state.draftObj.name;
-        EnqueueMapCmd({ MapCmdType::SpawnPreview, 0, g_state.activeMapId, g_state.draftObj });
+        g_state.mapView = MapView::SubCategories;
+        g_state.mapStatus = "Pilih kategori objek GTA SA.";
     };
 
-    g_callbacks.onSelectCategorySamp = [makePreviewObj]() {
+    g_callbacks.onSelectCategorySamp = []() {
         g_state.catalogMode = CatalogMode::Samp;
+        g_state.mapView = MapView::SubCategories;
+        g_state.mapStatus = "Pilih kategori objek SAMP.";
+    };
+
+    g_callbacks.onSelectSubCategory = [makePreviewObj](ObjectSubCategory cat) {
+        g_state.subCategory = cat;
         g_state.previewIndex = 0;
         g_state.editingExistingObj = false;
+
+        if (g_state.catalogMode == CatalogMode::GtaSa) {
+            g_state.filteredGtaIds.clear();
+            for (int32_t id : g_state.gtaObjectIds) {
+                if (cat == ObjectSubCategory::All || ClassifyGtaObjectId(id) == cat) {
+                    g_state.filteredGtaIds.push_back(id);
+                }
+            }
+            if (g_state.filteredGtaIds.empty()) {
+                g_state.mapStatus = "Tidak ada objek GTA SA di kategori ini.";
+                return;
+            }
+        } else {
+            const auto& sampCat = GetSampCatalog();
+            g_state.filteredSampIndices.clear();
+            if (!g_state.sampRegisteredIndices.empty()) {
+                for (size_t idx : g_state.sampRegisteredIndices) {
+                    if (cat == ObjectSubCategory::All || ClassifySampObjectName(sampCat[idx].name) == cat) {
+                        g_state.filteredSampIndices.push_back(idx);
+                    }
+                }
+            } else {
+                for (size_t i = 0; i < sampCat.size(); ++i) {
+                    if (cat == ObjectSubCategory::All || ClassifySampObjectName(sampCat[i].name) == cat) {
+                        g_state.filteredSampIndices.push_back(i);
+                    }
+                }
+            }
+            if (g_state.filteredSampIndices.empty()) {
+                g_state.mapStatus = "Tidak ada objek SAMP di kategori ini.";
+                return;
+            }
+        }
+
         g_state.draftObj = makePreviewObj(g_state.previewIndex);
         g_state.mapView = MapView::Preview;
         g_state.mapStatus = "Preview: " + g_state.draftObj.name;
@@ -984,7 +1108,9 @@ static void SetupCallbacks() {
     g_callbacks.onPreviewStep = [makePreviewObj](int delta) {
         size_t count = 0;
         if (g_state.catalogMode == CatalogMode::GtaSa) {
-            count = g_state.gtaObjectIds.size();
+            count = !g_state.filteredGtaIds.empty() ? g_state.filteredGtaIds.size() : g_state.gtaObjectIds.size();
+        } else if (!g_state.filteredSampIndices.empty()) {
+            count = g_state.filteredSampIndices.size();
         } else if (!g_state.sampRegisteredIndices.empty()) {
             count = g_state.sampRegisteredIndices.size();
         } else {
@@ -1002,8 +1128,8 @@ static void SetupCallbacks() {
 
     g_callbacks.onPreviewCancel = []() {
         EnqueueMapCmd({ MapCmdType::DespawnPreview, 0, g_state.activeMapId, {} });
-        g_state.mapView = MapView::Categories;
-        g_state.mapStatus = "Kembali ke kategori.";
+        g_state.mapView = MapView::SubCategories;
+        g_state.mapStatus = "Kembali ke daftar kategori.";
     };
 
     g_callbacks.onPreviewPick = []() {
@@ -1385,7 +1511,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.6 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.7 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);

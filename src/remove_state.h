@@ -24,6 +24,7 @@ enum class MapView {
     CreateMap,
     ActiveMap,
     Categories,
+    SubCategories,
     Preview,
     Transform
 };
@@ -32,6 +33,38 @@ enum class CatalogMode {
     GtaSa = 0,
     Samp = 1
 };
+
+enum class ObjectSubCategory : uint8_t {
+    All = 0,
+    Wall,
+    Door,
+    Window,
+    Fence,
+    FloorRoad,
+    Building,
+    Nature,
+    Light,
+    Furniture,
+    Other,
+    Count
+};
+
+inline const char* GetSubCategoryLabel(ObjectSubCategory cat) {
+    switch (cat) {
+        case ObjectSubCategory::All:       return "Semua";
+        case ObjectSubCategory::Wall:      return "Tembok / Dinding";
+        case ObjectSubCategory::Door:      return "Pintu / Gerbang";
+        case ObjectSubCategory::Window:    return "Jendela / Kaca";
+        case ObjectSubCategory::Fence:     return "Pagar / Pembatas";
+        case ObjectSubCategory::FloorRoad: return "Lantai / Atap / Jalan";
+        case ObjectSubCategory::Building:  return "Bangunan / Struktur";
+        case ObjectSubCategory::Nature:    return "Pohon / Tanaman";
+        case ObjectSubCategory::Light:     return "Lampu / Efek";
+        case ObjectSubCategory::Furniture: return "Furnitur / Properti";
+        case ObjectSubCategory::Other:     return "Lainnya";
+        default:                           return "Semua";
+    }
+}
 
 struct Vec3 {
     float x = 0.0f;
@@ -102,7 +135,7 @@ struct RemoveState {
     float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Mapping state (v0.5.0)
+    // Mapping state (v0.5.7: sub-categories for GTA SA & SA-MP)
     MapView mapView = MapView::Home;
     char newMapNameBuf[40] = {};
     std::vector<MapProject> maps;
@@ -110,8 +143,13 @@ struct RemoveState {
     uint64_t nextPlacedObjId = 1;
     uint64_t activeMapId = 0;
     CatalogMode catalogMode = CatalogMode::GtaSa;
+    ObjectSubCategory subCategory = ObjectSubCategory::All;
     std::vector<int32_t> gtaObjectIds;
     std::vector<size_t> sampRegisteredIndices;
+    std::vector<int32_t> filteredGtaIds;
+    std::vector<size_t> filteredSampIndices;
+    size_t gtaCatCounts[static_cast<size_t>(ObjectSubCategory::Count)] = {};
+    size_t sampCatCounts[static_cast<size_t>(ObjectSubCategory::Count)] = {};
     bool catalogsScanned = false;
     size_t previewIndex = 0;
     bool editingExistingObj = false;

@@ -420,21 +420,64 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         return;
     }
 
+    if (state.mapView == MapView::SubCategories) {
+        const bool isGta = (state.catalogMode == CatalogMode::GtaSa);
+        ImGui::Text(isGta ? "Kategori Objek GTA SA" : "Kategori Objek SAMP");
+        ImGui::Separator();
+
+        ImGui::BeginChild("##subcat_scroll", ImVec2(0, -68.0f * s), false);
+        const size_t catCount = static_cast<size_t>(ObjectSubCategory::Count);
+        for (size_t i = 0; i < catCount; ++i) {
+            const auto cat = static_cast<ObjectSubCategory>(i);
+            const size_t n = isGta ? state.gtaCatCounts[i] : state.sampCatCounts[i];
+            if (cat != ObjectSubCategory::All && n == 0) continue;
+
+            char btnLbl[96];
+            std::snprintf(btnLbl, sizeof(btnLbl), "%s  (%zu)##subcat_%zu",
+                          GetSubCategoryLabel(cat), n, i);
+            ImGui::PushStyleColor(ImGuiCol_Button,
+                                  WithAlpha(cat == ObjectSubCategory::All
+                                                ? kAccent
+                                                : ImVec4(0.145f, 0.158f, 0.210f, 1.0f),
+                                            btnAlpha));
+            ImGui::PushStyleColor(ImGuiCol_Text, n > 0 ? kText : kMuted);
+            if (ImGui::Button(btnLbl, ImVec2(-1.0f, 38.0f * s)) && cb.onSelectSubCategory) {
+                cb.onSelectSubCategory(cat);
+            }
+            ImGui::PopStyleColor(2);
+        }
+        ImGui::EndChild();
+
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.12f, 0.15f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+        if (ImGui::Button("KEMBALI##subcat_back", ImVec2(-1.0f, 38.0f * s))) {
+            state.mapView = MapView::Categories;
+            state.mapStatus = "Pilih sumber objek.";
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::TextWrapped("%s", state.mapStatus.c_str());
+        return;
+    }
+
     if (state.mapView == MapView::Preview) {
         const bool isGta = (state.catalogMode == CatalogMode::GtaSa);
         size_t totalCount = 0;
         int32_t showId = state.draftObj.modelId;
         const char* showName = state.draftObj.name.c_str();
         if (isGta) {
-            totalCount = state.gtaObjectIds.size();
+            totalCount = !state.filteredGtaIds.empty()
+                             ? state.filteredGtaIds.size()
+                             : state.gtaObjectIds.size();
         } else {
-            totalCount = !state.sampRegisteredIndices.empty()
-                             ? state.sampRegisteredIndices.size()
-                             : GetSampCatalog().size();
+            totalCount = !state.filteredSampIndices.empty()
+                             ? state.filteredSampIndices.size()
+                             : (!state.sampRegisteredIndices.empty()
+                                    ? state.sampRegisteredIndices.size()
+                                    : GetSampCatalog().size());
         }
         const size_t idx = (totalCount > 0) ? (state.previewIndex % totalCount) : 0;
 
-        ImGui::Text(isGta ? "Preview Objek - GTA SA" : "Preview Objek - SAMP");
+        ImGui::Text("%s - %s", isGta ? "GTA SA" : "SAMP", GetSubCategoryLabel(state.subCategory));
         ImGui::Separator();
         ImGui::TextColored(kMuted, "Urutan: %zu / %zu", totalCount > 0 ? (idx + 1) : 0, totalCount);
         ImGui::Text("Model ID: %d", showId);
