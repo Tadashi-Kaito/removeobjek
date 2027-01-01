@@ -4,6 +4,7 @@
 #if DAMZ_HAS_IMGUI
 #include "imgui.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -437,9 +438,20 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             return;
         }
         ImGui::Text("%s (%zu objek)", active->name.c_str(), active->objects.size());
-        if (ImGui::Button("Kembali##map_back_home", ImVec2(-1.0f, 32.0f * s))) {
-            state.mapView = MapView::Home;
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Simpan Hasil Mappingan##map_save_active", ImVec2(-1.0f, 38.0f * s)) && cb.onSaveActiveMap) {
+            cb.onSaveActiveMap();
         }
+        ImGui::PopStyleColor(2);
+
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.35f, 0.20f, 0.10f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.80f, 0.55f, 1.0f));
+        if (ImGui::Button("Lepaskan Map & Kembali##map_unload_active", ImVec2(-1.0f, 36.0f * s)) && cb.onUnloadActiveMap) {
+            cb.onUnloadActiveMap();
+        }
+        ImGui::PopStyleColor(2);
+
         ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
@@ -636,16 +648,30 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         ImGui::TextColored(kMuted, "ID %d - %s", state.draftObj.modelId, state.draftObj.name.c_str());
         ImGui::Separator();
 
+        static uint64_t s_lastTfKey = 0;
+        static Vec3 s_posAnchor {};
+        const uint64_t tfKey = (state.editingExistingObj ? 0x8000000000000000ULL : 0x4000000000000000ULL) ^
+                               (state.draftObj.id * 1315423911ULL) ^
+                               static_cast<uint64_t>(state.draftObj.modelId);
+        if (tfKey != s_lastTfKey ||
+            std::fabs(state.draftObj.pos.x - s_posAnchor.x) > 49.0f ||
+            std::fabs(state.draftObj.pos.y - s_posAnchor.y) > 49.0f ||
+            std::fabs(state.draftObj.pos.z - s_posAnchor.z) > 24.0f) {
+            s_lastTfKey = tfKey;
+            s_posAnchor = state.draftObj.pos;
+        }
+
         ImGui::BeginChild("##transform_scroll", ImVec2(0, -96.0f * s), false);
         bool changed = false;
         changed |= DrawAxisControl("px", "Posisi X", &state.draftObj.pos.x,
-                                   state.draftObj.pos.x - 10.0f, state.draftObj.pos.x + 10.0f, 0.25f, "%.2f", s);
+                                   s_posAnchor.x - 50.0f, s_posAnchor.x + 50.0f, 0.25f, "%.2f", s);
         changed |= DrawAxisControl("py", "Posisi Y", &state.draftObj.pos.y,
-                                   state.draftObj.pos.y - 10.0f, state.draftObj.pos.y + 10.0f, 0.25f, "%.2f", s);
+                                   s_posAnchor.y - 50.0f, s_posAnchor.y + 50.0f, 0.25f, "%.2f", s);
         changed |= DrawAxisControl("pz", "Posisi Z", &state.draftObj.pos.z,
-                                   state.draftObj.pos.z - 5.0f, state.draftObj.pos.z + 5.0f, 0.15f, "%.2f", s);
+                                   s_posAnchor.z - 25.0f, s_posAnchor.z + 25.0f, 0.15f, "%.2f", s);
         if (ImGui::Button("Taruh di Depan Player##tf_player_pos", ImVec2(-1.0f, 32.0f * s)) && cb.onUsePlayerPosForObject) {
             cb.onUsePlayerPosForObject();
+            s_posAnchor = state.draftObj.pos;
         }
 
         ImGui::Separator();
