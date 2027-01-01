@@ -25,7 +25,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.4, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.5, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -327,7 +327,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.7.4 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.7.5 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -1141,13 +1141,24 @@ static void EnqueueActorCmd(const ActorCmd& cmd) {
     }
 }
 
-static void* GetPedModelRwObject(int32_t modelId, void** outModelInfo = nullptr) {
+static void* GetPedModelRwObject(int32_t modelId,
+                                  void** outModelInfo = nullptr,
+                                  uint8_t* outModelType = nullptr) {
     if (outModelInfo) *outModelInfo = nullptr;
+    if (outModelType) *outModelType = 0xFF;
     if (!g_modelInfoPtrs || modelId < 0 || modelId > 312) return nullptr;
 
     void* modelInfo = g_modelInfoPtrs[modelId];
     if (!modelInfo || reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) return nullptr;
     if (outModelInfo) *outModelInfo = modelInfo;
+
+    // Android 2.10 CBaseModelInfo::GetModelType is virtual slot 5.
+    // MI_TYPE_PED is 7. Do not pass an object/vehicle model to CPopulation::AddPed.
+    auto** vtable = *reinterpret_cast<void***>(modelInfo);
+    if (!vtable || !vtable[5]) return nullptr;
+    using GetModelTypeFn = uint8_t (*)(void*);
+    const uint8_t modelType = reinterpret_cast<GetModelTypeFn>(vtable[5])(modelInfo);
+    if (outModelType) *outModelType = modelType;
 
     const auto* layout = reinterpret_cast<const BaseModelInfo64Layout*>(modelInfo);
     void* rwObject = layout->rwObject;
@@ -1412,10 +1423,17 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor,
     // can silently skip the readiness test. CBaseModelInfo::m_pRwObject is the
     // authoritative prerequisite used by CPed::SetModelIndex/RpAnimBlendClumpInit.
     void* modelInfo = nullptr;
-    void* modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo);
+    uint8_t modelType = 0xFF;
+    void* modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo, &modelType);
     if (!modelInfo) {
         outStatus = "Data model GTA untuk aktor ID " + std::to_string(actor.modelId) + " tidak tersedia.";
         WriteLog("SpawnPed blocked: model info missing id=%d table=%p.", actor.modelId, g_modelInfoPtrs);
+        return nullptr;
+    }
+    if (modelType != 7) { // MI_TYPE_PED
+        outStatus = "Model ID " + std::to_string(actor.modelId) + " bukan tipe model ped.";
+        WriteLog("SpawnPed blocked: wrong model type id=%d info=%p type=%u expected=7.",
+                 actor.modelId, modelInfo, static_cast<unsigned>(modelType));
         return nullptr;
     }
     if (!modelRwObject) {
@@ -1425,7 +1443,13 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor,
         if (g_loadRequested) {
             g_loadRequested(false);
         }
-        modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo);
+        modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo, &modelType);
+    }
+    if (modelType != 7) {
+        outStatus = "Model ID " + std::to_string(actor.modelId) + " bukan tipe model ped.";
+        WriteLog("SpawnPed blocked after streaming: wrong model type id=%d info=%p type=%u expected=7.",
+                 actor.modelId, modelInfo, static_cast<unsigned>(modelType));
+        return nullptr;
     }
     if (!modelRwObject) {
         if (outWaitingForModel) *outWaitingForModel = true;
@@ -1445,6 +1469,8 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor,
         return nullptr;
     }
 
+    WriteLog("SpawnPed preflight passed: id=%d modelInfo=%p modelType=%u rwTemplate=%p.",
+             actor.modelId, modelInfo, static_cast<unsigned>(modelType), modelRwObject);
     const int pedType = (actor.gender == ActorGender::Female) ? 5 : 4; // CIVFEMALE : CIVMALE
     void* ped = nullptr;
     if (g_popAddPed) {
@@ -3185,8 +3211,18 @@ static void SetupCallbacks() {
     g_callbacks.onActorPreviewStep = [enqueueActorPreviewCurrent](int delta) {
         const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
         if (count == 0) return;
-        const int64_t next = (static_cast<int64_t>(g_state.actorPreviewIndex) + delta) % static_cast<int64_t>(count);
-        g_state.actorPreviewIndex = static_cast<size_t>(next < 0 ? (next + static_cast<int64_t>(count)) : next);
+        // Stop at catalog boundaries instead of wrapping ID 7 directly to the
+        // last male entry (ID 294), which was present in the previous crash dump.
+        const int64_t requested = static_cast<int64_t>(g_state.actorPreviewIndex) + delta;
+        const size_t next = static_cast<size_t>(std::clamp<int64_t>(
+            requested, 0, static_cast<int64_t>(count - 1)));
+        if (next == g_state.actorPreviewIndex) {
+            g_state.actorStatus = (delta < 0)
+                ? "Sudah di aktor pertama."
+                : "Sudah di aktor terakhir.";
+            return;
+        }
+        g_state.actorPreviewIndex = next;
         enqueueActorPreviewCurrent();
     };
 
@@ -3707,7 +3743,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.4 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.5 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
