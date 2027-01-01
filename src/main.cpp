@@ -511,7 +511,7 @@ static void ProcessMapCommandsOnGameThread() {
             case MapCmdType::CancelEditPlaced: {
                 auto it = g_spawnedMapObjs.find(cmd.objId);
                 if (it != g_spawnedMapObjs.end() && it->second) {
-                    ApplyEntityTransformOnGameThread(it->second, cmd.data.pos, cmd.data.rot, cmd.data.scale);
+                    ApplyEntityTransformOnGameThread(it->second, cmd.data.pos, cmd.data.rot, cmd.data.scale3);
                 }
                 break;
             }
