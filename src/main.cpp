@@ -1363,9 +1363,9 @@ static void ApplyPedTransformOnGameThread(void* ped, const Vec3& pos, const Vec3
     if (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000) {
         const float c = std::cos(rad);
         const float s = std::sin(rad);
-        mat[0] = c; mat[1] = s; mat[2] = 0.0f;
-        mat[4] = -s; mat[5] = c; mat[6] = 0.0f;
-        mat[8] = 0.0f; mat[9] = 0.0f; mat[10] = 1.0f;
+        mat[0] = c; mat[1] = s; mat[2] = 0.0f; mat[3] = 0.0f;
+        mat[4] = -s; mat[5] = c; mat[6] = 0.0f; mat[7] = 0.0f;
+        mat[8] = 0.0f; mat[9] = 0.0f; mat[10] = 1.0f; mat[11] = 0.0f;
         mat[12] = pos.x; mat[13] = pos.y; mat[14] = pos.z;
     } else {
         WriteLog("Actor rotation matrix unavailable ped=%p alloc=%p.",
