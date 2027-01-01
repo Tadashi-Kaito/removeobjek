@@ -22,7 +22,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.3, DamzMods)
+MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.4, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -514,6 +514,11 @@ static void RemoveEntityByRuleOnGameThread(void* ent, uint64_t ruleId) {
     if (!ent || !g_worldRemove) return;
     if (g_removedPtrs.find(ent) != g_removedPtrs.end()) return;
 
+    const uintptr_t base = reinterpret_cast<uintptr_t>(ent);
+    if (base > 0x10000) {
+        auto* entityFlags = reinterpret_cast<uint64_t*>(base + 0x28);
+        *entityFlags &= ~kEntityVisibleMask;
+    }
     g_worldRemove(ent);
     g_removedPtrs.insert(ent);
     g_removedCache.push_back({ ruleId, ent });
@@ -527,6 +532,11 @@ static void RestoreRuleOnGameThread(uint64_t ruleId) {
     while (it != g_removedCache.end()) {
         if (ruleId == 0 || it->ruleId == ruleId) {
             if (it->entityPtr) {
+                const uintptr_t base = reinterpret_cast<uintptr_t>(it->entityPtr);
+                if (base > 0x10000) {
+                    auto* entityFlags = reinterpret_cast<uint64_t*>(base + 0x28);
+                    *entityFlags |= kEntityVisibleMask;
+                }
                 g_worldAdd(it->entityPtr);
                 g_removedPtrs.erase(it->entityPtr);
                 ++restored;
@@ -546,12 +556,13 @@ static void RestoreRuleOnGameThread(uint64_t ruleId) {
 static void CollectNearbyWorldEntities(const Vec3& center, float radius, std::vector<void*>& outList) {
     outList.clear();
     if (g_findObjectsInRange) {
-        void* buf[128] = {};
+        constexpr short kMaxEntities = 512;
+        void* buf[kMaxEntities] = {};
         short count = 0;
         // Include Buildings (houses, trees, walls, fences), Objects (props), and Dummies
-        g_findObjectsInRange(center, radius, false, &count, 128, buf, true, false, false, true, true);
+        g_findObjectsInRange(center, radius, false, &count, kMaxEntities, buf, true, false, false, true, true);
         if (count > 0) {
-            const int n = std::min<int>(count, 128);
+            const int n = std::min<int>(count, kMaxEntities);
             outList.reserve(static_cast<size_t>(n));
             for (int i = 0; i < n; ++i) {
                 if (buf[i]) outList.push_back(buf[i]);
@@ -574,8 +585,14 @@ static void CollectNearbyWorldEntities(const Vec3& center, float radius, std::ve
     }
 }
 
-static void ApplyAllRulesOnGameThread() {
-    if (!g_worldRemove) return;
+static void ApplyAllRulesOnGameThread(bool manualTrigger) {
+    if (!g_worldRemove) {
+        if (manualTrigger) {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            g_state.lastStatus = "CWorld::Remove belum tersedia di game.";
+        }
+        return;
+    }
     std::vector<RemoveRule> activeRules;
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -606,6 +623,15 @@ static void ApplyAllRulesOnGameThread() {
     if (newlyRemoved > 0) {
         WriteLog("ApplyAll removed %zu entity(ies) (total hidden=%zu).",
                  newlyRemoved, g_removedPtrs.size());
+        if (manualTrigger) {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            g_state.lastStatus = "Berhasil hapus " + std::to_string(newlyRemoved) +
+                                 " objek (total disembunyikan: " + std::to_string(g_removedPtrs.size()) + ").";
+        }
+    } else if (manualTrigger) {
+        WriteLog("ApplyAll manual: 0 entities matched (%zu active rule(s)).", activeRules.size());
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        g_state.lastStatus = "Tidak ada objek cocok di sekitar posisi rule (coba perbesar radius).";
     }
 }
 
@@ -714,6 +740,12 @@ static void SetupCallbacks() {
             g_state.lastStatus = "Model ID tidak valid!";
             return;
         }
+        // Always anchor deletion to the player's current position so walking to a new object never uses stale coords
+        g_state.inputPos = {
+            g_playerX.load(std::memory_order_relaxed),
+            g_playerY.load(std::memory_order_relaxed),
+            g_playerZ.load(std::memory_order_relaxed)
+        };
         RemoveRule r;
         r.id = g_state.nextRuleId++;
         r.modelId = g_state.inputModelId;
@@ -1117,9 +1149,10 @@ static void HookedGameProcess() {
 
     const int64_t lastAuto = g_lastAutoApplyMs.load(std::memory_order_relaxed);
     const bool autoDue = g_state.autoApply && (now - lastAuto >= 1500);
-    if (g_pendingApplyAll.exchange(false, std::memory_order_relaxed) || autoDue) {
+    const bool manualApply = g_pendingApplyAll.exchange(false, std::memory_order_relaxed);
+    if (manualApply || autoDue) {
         g_lastAutoApplyMs.store(now, std::memory_order_relaxed);
-        ApplyAllRulesOnGameThread();
+        ApplyAllRulesOnGameThread(manualApply);
     }
 }
 
@@ -1318,7 +1351,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.3 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.4 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
