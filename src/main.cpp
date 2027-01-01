@@ -22,7 +22,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.2, DamzMods)
+MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.3, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -668,6 +668,37 @@ static void UpdateScreenIdLabelsOnGameThread() {
     g_state.screenLabels.swap(labels);
 }
 
+static void RefreshRegisteredCatalogsOnGameThread() {
+    if (!g_modelInfoPtrs) return;
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (g_state.catalogsScanned) return;
+
+    std::vector<int32_t> gtaIds;
+    gtaIds.reserve(4096);
+    // Scan real registered GTA SA object/vegetation/prop/building slots (skip peds 0..311 and vehicles 400..611)
+    for (int32_t id = 615; id < 20000; ++id) {
+        if (g_modelInfoPtrs[id] != nullptr) {
+            gtaIds.push_back(id);
+        }
+    }
+
+    const auto& sampCat = GetSampCatalog();
+    std::vector<size_t> sampReg;
+    sampReg.reserve(sampCat.size());
+    for (size_t i = 0; i < sampCat.size(); ++i) {
+        const int32_t mid = static_cast<int32_t>(sampCat[i].modelId);
+        if (mid > 0 && mid < 26000 && g_modelInfoPtrs[mid] != nullptr) {
+            sampReg.push_back(i);
+        }
+    }
+
+    g_state.gtaObjectIds.swap(gtaIds);
+    g_state.sampRegisteredIndices.swap(sampReg);
+    g_state.catalogsScanned = true;
+    WriteLog("Catalog scan: GTA SA=%zu registered IDs, SAMP=%zu / %zu registered IDs.",
+             g_state.gtaObjectIds.size(), g_state.sampRegisteredIndices.size(), sampCat.size());
+}
+
 static void SetupCallbacks() {
     g_callbacks.onUsePlayerPos = []() {
         g_state.inputPos = {
@@ -765,16 +796,10 @@ static void SetupCallbacks() {
         g_state.lastStatus = "Semua rule dihapus.";
     };
 
-    // --- Mapping / SAMP Object Spawn Callbacks (v0.4.0) ---
+    // --- Mapping Object Spawn Callbacks (v0.5.3: live GTA SA + SA-MP catalog) ---
     auto makePreviewObj = [](size_t idx) -> PlacedObject {
-        const auto& sampCat = GetSampCatalog();
-        const size_t safeIdx = sampCat.empty() ? 0 : (idx % sampCat.size());
-        const SampObjectEntry& def = sampCat[safeIdx];
         PlacedObject po;
         po.id = 0;
-        po.modelId = static_cast<int32_t>(def.modelId);
-        po.name = def.name;
-        po.category = "SAMP";
         po.pos = {
             g_playerX.load(std::memory_order_relaxed),
             g_playerY.load(std::memory_order_relaxed) + 2.8f,
@@ -782,6 +807,31 @@ static void SetupCallbacks() {
         };
         po.rot = { 0.0f, 0.0f, 0.0f };
         po.scale = 1.0f;
+
+        if (g_state.catalogMode == CatalogMode::GtaSa && !g_state.gtaObjectIds.empty()) {
+            const size_t safeIdx = idx % g_state.gtaObjectIds.size();
+            const int32_t mid = g_state.gtaObjectIds[safeIdx];
+            po.modelId = mid;
+            po.name = "GTA Object " + std::to_string(mid);
+            po.category = "GTA";
+            return po;
+        }
+
+        const auto& sampCat = GetSampCatalog();
+        if (!g_state.sampRegisteredIndices.empty()) {
+            const size_t safeIdx = g_state.sampRegisteredIndices[idx % g_state.sampRegisteredIndices.size()];
+            const SampObjectEntry& def = sampCat[safeIdx];
+            po.modelId = static_cast<int32_t>(def.modelId);
+            po.name = def.name;
+            po.category = "SAMP";
+            return po;
+        }
+
+        const size_t safeIdx = sampCat.empty() ? 0 : (idx % sampCat.size());
+        const SampObjectEntry& def = sampCat[safeIdx];
+        po.modelId = static_cast<int32_t>(def.modelId);
+        po.name = def.name;
+        po.category = "SAMP";
         return po;
     };
 
@@ -835,7 +885,29 @@ static void SetupCallbacks() {
         g_state.mapStatus = "Map dihapus.";
     };
 
+    g_callbacks.onSelectCategoryGta = [makePreviewObj]() {
+        g_state.catalogMode = CatalogMode::GtaSa;
+        size_t startIdx = 0;
+        for (size_t i = 0; i < g_state.gtaObjectIds.size(); ++i) {
+            if (g_state.gtaObjectIds[i] >= 1226) {
+                startIdx = i;
+                break;
+            }
+        }
+        g_state.previewIndex = startIdx;
+        g_state.editingExistingObj = false;
+        if (g_state.gtaObjectIds.empty()) {
+            g_state.mapStatus = "Daftar objek GTA SA belum siap, coba beberapa detik lagi.";
+            return;
+        }
+        g_state.draftObj = makePreviewObj(g_state.previewIndex);
+        g_state.mapView = MapView::Preview;
+        g_state.mapStatus = "Preview: " + g_state.draftObj.name;
+        EnqueueMapCmd({ MapCmdType::SpawnPreview, 0, g_state.activeMapId, g_state.draftObj });
+    };
+
     g_callbacks.onSelectCategorySamp = [makePreviewObj]() {
+        g_state.catalogMode = CatalogMode::Samp;
         g_state.previewIndex = 0;
         g_state.editingExistingObj = false;
         g_state.draftObj = makePreviewObj(g_state.previewIndex);
@@ -845,9 +917,16 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onPreviewStep = [makePreviewObj](int delta) {
-        const auto& sampCat = GetSampCatalog();
-        if (sampCat.empty()) return;
-        const int64_t n = static_cast<int64_t>(sampCat.size());
+        size_t count = 0;
+        if (g_state.catalogMode == CatalogMode::GtaSa) {
+            count = g_state.gtaObjectIds.size();
+        } else if (!g_state.sampRegisteredIndices.empty()) {
+            count = g_state.sampRegisteredIndices.size();
+        } else {
+            count = GetSampCatalog().size();
+        }
+        if (count == 0) return;
+        const int64_t n = static_cast<int64_t>(count);
         int64_t next = (static_cast<int64_t>(g_state.previewIndex) + delta) % n;
         if (next < 0) next += n;
         g_state.previewIndex = static_cast<size_t>(next);
@@ -1022,6 +1101,7 @@ static void HookedGameProcess() {
 
     if (!hasPlayer) return;
 
+    RefreshRegisteredCatalogsOnGameThread();
     ProcessMapCommandsOnGameThread();
 
     const uint64_t restoreId = g_pendingRestoreRuleId.exchange(0, std::memory_order_relaxed);
@@ -1238,7 +1318,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.2 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.3 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
