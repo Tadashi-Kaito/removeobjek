@@ -100,7 +100,8 @@ struct PlacedObject {
     std::string category = "SAMP";
     Vec3 pos {};
     Vec3 rot {};       // degrees (X, Y, Z)
-    float scale = 1.0f;
+    float scale = 1.0f; // uniform summary / legacy compat
+    Vec3 scaleVec { 1.0f, 1.0f, 1.0f }; // X=Lebar, Y=Panjang, Z=Tinggi
 };
 
 struct MapProject {
@@ -139,7 +140,7 @@ struct RemoveState {
     float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Mapping state (v0.6.0: model ID search + 0-9 numpad, transparent arrow-only chip)
+    // Mapping state (v0.6.2: button-only transform + per-axis scale X/Y/Z)
     MapView mapView = MapView::Home;
     char newMapNameBuf[40] = {};
     std::vector<MapProject> maps;
@@ -164,6 +165,9 @@ struct RemoveState {
     bool showSearchNumpad = false;
     PlacedObject draftObj {};
     PlacedObject originalEditObj {};
+    float moveStep = 0.50f;
+    float scaleStep = 0.10f;
+    float rotStep = 5.0f;
     std::string mapStatus = "Siap membuat map.";
     bool hasObjectCreate = false;
     bool hasStreaming = false;

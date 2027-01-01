@@ -175,7 +175,10 @@ static void AppendObjectsJson(std::ostringstream& oss, const std::vector<PlacedO
         oss << indent << "    \"rx\": " << o.rot.x << ",\n";
         oss << indent << "    \"ry\": " << o.rot.y << ",\n";
         oss << indent << "    \"rz\": " << o.rot.z << ",\n";
-        oss << indent << "    \"scale\": " << o.scale << "\n";
+        oss << indent << "    \"scale\": " << o.scale << ",\n";
+        oss << indent << "    \"sx\": " << o.scaleVec.x << ",\n";
+        oss << indent << "    \"sy\": " << o.scaleVec.y << ",\n";
+        oss << indent << "    \"sz\": " << o.scaleVec.z << "\n";
         oss << indent << "  }" << (j + 1 < objects.size() ? "," : "") << "\n";
     }
 }
@@ -374,9 +377,18 @@ bool LoadMapsFromJson(const std::string& dataRoot,
                                 ExtractNumber(objJson, "ry", ry);
                                 ExtractNumber(objJson, "rz", rz);
                                 ExtractNumber(objJson, "scale", sc);
+                                double scx = sc, scy = sc, scz = sc;
+                                ExtractNumber(objJson, "sx", scx);
+                                ExtractNumber(objJson, "sy", scy);
+                                ExtractNumber(objJson, "sz", scz);
                                 po.pos = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
                                 po.rot = { static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz) };
-                                po.scale = (sc >= 0.05 && sc <= 10.0) ? static_cast<float>(sc) : 1.0f;
+                                po.scale = (sc >= 0.05 && sc <= 20.0) ? static_cast<float>(sc) : 1.0f;
+                                po.scaleVec = {
+                                    (scx >= 0.05 && scx <= 20.0) ? static_cast<float>(scx) : po.scale,
+                                    (scy >= 0.05 && scy <= 20.0) ? static_cast<float>(scy) : po.scale,
+                                    (scz >= 0.05 && scz <= 20.0) ? static_cast<float>(scz) : po.scale
+                                };
                                 m.objects.push_back(po);
                             }
                         }
