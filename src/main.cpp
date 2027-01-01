@@ -22,7 +22,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.0, DamzMods)
+MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.1, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -69,8 +69,10 @@ using CalcScreenCoors6Fn   = bool (*)(const Vec3&, Vec3*, float*, float*, bool, 
 using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 using RequestModelFn       = void (*)(int, int);
 using LoadRequestedFn      = void (*)(bool);
-using ObjectCreateFn       = void* (*)(int, bool);
-using EntityDeleteFn       = void (*)(void*);
+using ObjectCreate1Fn      = void* (*)(int);
+using ObjectCreate2Fn      = void* (*)(int, bool);
+using ObjectNewFn          = void* (*)(size_t);
+using ObjectCtor2Fn        = void (*)(void*, int, bool);
 using EntityUpdateFn       = void (*)(void*);
 
 static RemoveState g_state;
@@ -100,7 +102,10 @@ static volatile uint8_t*    g_userPause = nullptr;
 static volatile uint8_t*    g_codePause = nullptr;
 static RequestModelFn       g_requestModel = nullptr;
 static LoadRequestedFn      g_loadRequested = nullptr;
-static ObjectCreateFn       g_objectCreate = nullptr;
+static ObjectCreate1Fn      g_objectCreate1 = nullptr;
+static ObjectCreate2Fn      g_objectCreate2 = nullptr;
+static ObjectNewFn          g_objectNew = nullptr;
+static ObjectCtor2Fn        g_objectCtor2 = nullptr;
 static EntityUpdateFn       g_updateRwMatrix = nullptr;
 static EntityUpdateFn       g_updateRwFrame = nullptr;
 static void**               g_modelInfoPtrs = nullptr;
@@ -313,62 +318,61 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
 
 static void DespawnEntityOnGameThread(void* ent) {
     if (!ent) return;
-    if (!g_worldRemove) {
-        WriteLog("WARN: cannot despawn owned object %p because CWorld::Remove is unavailable.", ent);
-        return;
-    }
+    if (g_worldRemove) g_worldRemove(ent);
+}
 
-    // This helper is only used for entities created by this plugin.
-    // Match GTA's delete-object sequence: remove from CWorld, then invoke
-    // the virtual deleting destructor so the CObject pool slot is returned.
-    g_worldRemove(ent);
-    auto** vtable = *reinterpret_cast<void***>(ent);
-    if (vtable && vtable[1]) {
-        reinterpret_cast<EntityDeleteFn>(vtable[1])(ent);
-    } else {
-        WriteLog("WARN: CObject deleting destructor unavailable for entity %p.", ent);
+static void* CreateObjectCompat(int modelId) {
+    if (g_objectCreate1) {
+        return g_objectCreate1(modelId);
     }
+    if (g_objectCreate2) {
+        return g_objectCreate2(modelId, true);
+    }
+    if (g_objectNew && g_objectCtor2) {
+        // GTA SA CObject::operator new ignores size on pool allocator; 0x200 is safe on ARM64.
+        void* mem = g_objectNew(0x200);
+        if (mem) {
+            g_objectCtor2(mem, modelId, true);
+            return mem;
+        }
+    }
+    return nullptr;
+}
+
+static bool HasObjectCreator() {
+    return (g_objectCreate1 != nullptr) ||
+           (g_objectCreate2 != nullptr) ||
+           (g_objectNew != nullptr && g_objectCtor2 != nullptr);
 }
 
 static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outStatus) {
-    if (!g_objectCreate || !g_worldAdd || !g_worldRemove ||
-        !g_requestModel || !g_modelInfoPtrs) {
-        WriteLog("Spawn blocked: create=%p add=%p remove=%p request=%p modelInfo=%p",
-                 reinterpret_cast<void*>(g_objectCreate),
-                 reinterpret_cast<void*>(g_worldAdd),
-                 reinterpret_cast<void*>(g_worldRemove),
-                 reinterpret_cast<void*>(g_requestModel),
-                 reinterpret_cast<void*>(g_modelInfoPtrs));
-        outStatus = "Sistem spawn atau streaming objek belum tersedia di game ini.";
+    if (!HasObjectCreator() || !g_worldAdd) {
+        char diag[160];
+        std::snprintf(diag, sizeof(diag),
+                      "Simbol spawn kurang (C1=%d C2=%d New=%d Ctor=%d Add=%d)",
+                      g_objectCreate1 ? 1 : 0,
+                      g_objectCreate2 ? 1 : 0,
+                      g_objectNew ? 1 : 0,
+                      g_objectCtor2 ? 1 : 0,
+                      g_worldAdd ? 1 : 0);
+        outStatus = diag;
         return nullptr;
     }
-
-    if (obj.modelId <= 0 || obj.modelId >= 26000 ||
-        !IsModelLoadedInGameInfo(obj.modelId)) {
-        WriteLog("Spawn blocked: model info missing or invalid for ID %d.", obj.modelId);
-        outStatus = "Model SA-MP ID " + std::to_string(obj.modelId) + " belum terdaftar di game.";
+    if (!IsModelLoadedInGameInfo(obj.modelId)) {
+        outStatus = "Aset SAMP ID " + std::to_string(obj.modelId) + " belum terpasang di game.";
         return nullptr;
     }
-
-    // Match GTA SA 2.10's normal script-object lifecycle:
-    // request the model, create CObject without a RenderWare instance,
-    // set its transform, then add it to CWorld. The streaming/renderer
-    // creates the RW instance after the model has actually finished loading.
-    // Do not call LoadAllRequestedModels or CEntity::CreateRwObject here;
-    // forcing either from CGame::Process can enter the renderer too early.
-    g_requestModel(obj.modelId, 2); // STRFLAG_DONTDELETE
-
-    void* ent = g_objectCreate(obj.modelId, false);
-    if (!ent || reinterpret_cast<uintptr_t>(ent) < 0x10000) {
-        WriteLog("CObject::Create failed for model ID %d (entity=%p).", obj.modelId, ent);
-        outStatus = "Gagal membuat objek model ID " + std::to_string(obj.modelId) + ".";
+    if (g_requestModel && g_loadRequested) {
+        g_requestModel(obj.modelId, 2);
+        g_loadRequested(false);
+    }
+    void* ent = CreateObjectCompat(obj.modelId);
+    if (!ent) {
+        outStatus = "Gagal spawn model ID " + std::to_string(obj.modelId) + ".";
         return nullptr;
     }
-
     ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale);
     g_worldAdd(ent);
-    WriteLog("Queued SA-MP object ID %d (%s) into CWorld at (%.2f, %.2f, %.2f), entity=%p.",
-             obj.modelId, obj.name.c_str(), obj.pos.x, obj.pos.y, obj.pos.z, ent);
     outStatus = "Spawn OK: ID " + std::to_string(obj.modelId) + " (" + obj.name + ")";
     return ent;
 }
@@ -1197,7 +1201,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.0 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.1 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -1222,16 +1226,25 @@ ON_MOD_LOAD() {
         g_codePause          = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_CodePauseE"));
         g_requestModel       = reinterpret_cast<RequestModelFn>(aml->GetSym(gameLib, "_ZN10CStreaming12RequestModelEii"));
         g_loadRequested      = reinterpret_cast<LoadRequestedFn>(aml->GetSym(gameLib, "_ZN10CStreaming22LoadAllRequestedModelsEb"));
-        g_objectCreate       = reinterpret_cast<ObjectCreateFn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEib"));
+        g_objectCreate1      = reinterpret_cast<ObjectCreate1Fn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEi"));
+        g_objectCreate2      = reinterpret_cast<ObjectCreate2Fn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEib"));
+        g_objectNew          = reinterpret_cast<ObjectNewFn>(aml->GetSym(gameLib, "_ZN7CObjectnwEm"));
+        if (!g_objectNew) {
+            g_objectNew      = reinterpret_cast<ObjectNewFn>(aml->GetSym(gameLib, "_ZN7CObjectnwEj"));
+        }
+        g_objectCtor2        = reinterpret_cast<ObjectCtor2Fn>(aml->GetSym(gameLib, "_ZN7CObjectC2Eib"));
+        if (!g_objectCtor2) {
+            g_objectCtor2    = reinterpret_cast<ObjectCtor2Fn>(aml->GetSym(gameLib, "_ZN7CObjectC1Eib"));
+        }
         g_updateRwMatrix     = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity14UpdateRwMatrixEv"));
         g_updateRwFrame      = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity13UpdateRwFrameEv"));
         g_modelInfoPtrs      = reinterpret_cast<void**>(aml->GetSym(gameLib, "_ZN10CModelInfo16ms_modelInfoPtrsE"));
 
-        g_state.hasObjectCreate  = (g_objectCreate != nullptr);
+        g_state.hasObjectCreate  = HasObjectCreator();
         g_state.hasStreaming     = (g_requestModel != nullptr && g_loadRequested != nullptr);
         g_state.hasModelInfoPtrs = (g_modelInfoPtrs != nullptr);
 
-        WriteLog("Symbols: player=%p coors=%p add=%p rem=%p range=%p getObj=%p objPool=%p proj6=%p proj4=%p uPause=%p cPause=%p createObj=%p request=%p load=%p modelInfo=%p",
+        WriteLog("Symbols: player=%p coors=%p add=%p rem=%p range=%p getObj=%p objPool=%p proj6=%p proj4=%p uPause=%p cPause=%p",
                  reinterpret_cast<void*>(g_findPlayerPed),
                  reinterpret_cast<void*>(g_findPlayerCoors),
                  reinterpret_cast<void*>(g_worldAdd),
@@ -1242,11 +1255,17 @@ ON_MOD_LOAD() {
                  reinterpret_cast<void*>(g_calcScreenCoors6),
                  reinterpret_cast<void*>(g_calcScreenCoors4),
                  const_cast<const uint8_t*>(g_userPause),
-                 const_cast<const uint8_t*>(g_codePause),
-                 reinterpret_cast<void*>(g_objectCreate),
+                 const_cast<const uint8_t*>(g_codePause));
+        WriteLog("SpawnSymbols: create1=%p create2=%p opNew=%p ctor2=%p reqModel=%p loadReq=%p modelInfo=%p updMat=%p updFrame=%p",
+                 reinterpret_cast<void*>(g_objectCreate1),
+                 reinterpret_cast<void*>(g_objectCreate2),
+                 reinterpret_cast<void*>(g_objectNew),
+                 reinterpret_cast<void*>(g_objectCtor2),
                  reinterpret_cast<void*>(g_requestModel),
                  reinterpret_cast<void*>(g_loadRequested),
-                 reinterpret_cast<void*>(g_modelInfoPtrs));
+                 reinterpret_cast<void*>(g_modelInfoPtrs),
+                 reinterpret_cast<void*>(g_updateRwMatrix),
+                 reinterpret_cast<void*>(g_updateRwFrame));
 
         const uintptr_t procAddr = aml->GetSym(gameLib, "_ZN5CGame7ProcessEv");
         if (procAddr) {
