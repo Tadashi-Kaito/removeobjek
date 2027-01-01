@@ -301,7 +301,7 @@ static bool IsModelLoadedInGameInfo(int32_t modelId) {
     return g_modelInfoPtrs[modelId] != nullptr;
 }
 
-static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const Vec3& rotDeg, float scale, bool inWorld = true) {
+static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const Vec3& rotDeg, const Vec3& scale, bool inWorld = true) {
     if (!ent) return;
     const auto base = reinterpret_cast<uintptr_t>(ent);
     if (base < 0x10000) return;
@@ -310,7 +310,7 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
         g_worldRemove(ent);
     }
 
-    const float sc = std::clamp(scale, 0.05f, 10.0f);
+    const float sxScale = std::clamp(scale.x, 0.05f, 10.0f);\n    const float syScale = std::clamp(scale.y, 0.05f, 10.0f);\n    const float szScale = std::clamp(scale.z, 0.05f, 10.0f);
     const float rx = rotDeg.x * 0.0174532925f;
     const float ry = rotDeg.y * 0.0174532925f;
     const float rz = rotDeg.z * 0.0174532925f;
@@ -319,17 +319,17 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     const float cy = std::cos(ry), sy = std::sin(ry);
     const float cz = std::cos(rz), sz = std::sin(rz);
 
-    // Rotation matrix Rz * Ry * Rx scaled uniformly
+    // Rotation matrix Rz * Ry * Rx with independent local-axis scale
     float m[3][3];
-    m[0][0] = (cz * cy) * sc;
-    m[0][1] = (cz * sy * sx - sz * cx) * sc;
-    m[0][2] = (cz * sy * cx + sz * sx) * sc;
-    m[1][0] = (sz * cy) * sc;
-    m[1][1] = (sz * sy * sx + cz * cx) * sc;
-    m[1][2] = (sz * sy * cx - cz * sx) * sc;
-    m[2][0] = (-sy) * sc;
-    m[2][1] = (cy * sx) * sc;
-    m[2][2] = (cy * cx) * sc;
+    m[0][0] = (cz * cy) * sxScale;
+    m[0][1] = (cz * sy * sx - sz * cx) * syScale;
+    m[0][2] = (cz * sy * cx + sz * sx) * szScale;
+    m[1][0] = (sz * cy) * sxScale;
+    m[1][1] = (sz * sy * sx + cz * cx) * syScale;
+    m[1][2] = (sz * sy * cx - cz * sx) * szScale;
+    m[2][0] = (-sy) * sxScale;
+    m[2][1] = (cy * sx) * syScale;
+    m[2][2] = (cy * cx) * szScale;
 
     // Simple position + heading (CSimpleTransform: pos@+0x08, heading@+0x14)
     *reinterpret_cast<Vec3*>(base + 0x08) = pos;
@@ -362,7 +362,7 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
         void* rwObj = *reinterpret_cast<void**>(base + 0x20);
         WriteLog("Transform #%u ent=%p inWorld=%d mat=%p rw=%p pos=(%.2f,%.2f,%.2f) rot=(%.1f,%.1f,%.1f) sc=%.2f",
                  g_transformLogCount, ent, inWorld ? 1 : 0, matPtr, rwObj,
-                 pos.x, pos.y, pos.z, rotDeg.x, rotDeg.y, rotDeg.z, sc);
+                 pos.x, pos.y, pos.z, rotDeg.x, rotDeg.y, rotDeg.z, sxScale);
     }
 }
 
@@ -491,7 +491,7 @@ static void ProcessMapCommandsOnGameThread() {
             }
             case MapCmdType::ApplyPreviewTransform: {
                 if (g_previewEntity) {
-                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scale);
+                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scale3);
                 }
                 break;
             }
@@ -1510,7 +1510,7 @@ static void SetupCallbacks() {
     g_callbacks.onPreviewPick = []() {
         g_state.editingExistingObj = false;
         g_state.mapView = MapView::Transform;
-        g_state.mapStatus = "Atur posisi, scale, dan rotasi lalu tekan SIMPAN.";
+        g_state.mapStatus = "Atur posisi, ukuran, dan rotasi lalu tekan SIMPAN.";
     };
 
     g_callbacks.onTransformChanged = []() {
