@@ -22,6 +22,7 @@ struct RemoveUiCallbacks {
     std::function<void()> onCreateMap;
     std::function<void(uint64_t mapId)> onOpenMap;
     std::function<void(uint64_t mapId)> onDeleteMap;
+    std::function<void()> onSelectCategoryGta;
     std::function<void()> onSelectCategorySamp;
     std::function<void(int delta)> onPreviewStep;
     std::function<void()> onPreviewCancel;

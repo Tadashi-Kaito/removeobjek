@@ -379,14 +379,31 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         ImGui::Separator();
         ImGui::Spacing();
 
-        char sampBtn[64];
-        std::snprintf(sampBtn, sizeof(sampBtn), "SAMP  (%zu objek)##cat_samp", GetSampCatalog().size());
+        char gtaBtn[64];
+        std::snprintf(gtaBtn, sizeof(gtaBtn), "OBJEK GTA SA  (%zu aktif)##cat_gta", state.gtaObjectIds.size());
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
-        if (ImGui::Button(sampBtn, ImVec2(-1.0f, 48.0f * s)) && cb.onSelectCategorySamp) {
+        if (ImGui::Button(gtaBtn, ImVec2(-1.0f, 48.0f * s)) && cb.onSelectCategoryGta) {
+            cb.onSelectCategoryGta();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        const size_t sampReg = state.sampRegisteredIndices.size();
+        const size_t sampTot = GetSampCatalog().size();
+        char sampBtn[64];
+        std::snprintf(sampBtn, sizeof(sampBtn), "SAMP  (%zu / %zu aktif)##cat_samp", sampReg, sampTot);
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.145f, 0.158f, 0.210f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, sampReg > 0 ? kText : kMuted);
+        if (ImGui::Button(sampBtn, ImVec2(-1.0f, 44.0f * s)) && cb.onSelectCategorySamp) {
             cb.onSelectCategorySamp();
         }
         ImGui::PopStyleColor(2);
+
+        if (state.catalogsScanned && sampReg == 0) {
+            ImGui::Spacing();
+            ImGui::TextColored(kMuted, "Aset SAMP belum terpasang di game. Pakai OBJEK GTA SA untuk objek yang langsung muncul.");
+        }
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -404,16 +421,24 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
     }
 
     if (state.mapView == MapView::Preview) {
-        const auto& sampCat = GetSampCatalog();
-        const size_t sampCount = sampCat.size();
-        const size_t idx = (sampCount > 0) ? (state.previewIndex % sampCount) : 0;
-        const SampObjectEntry& def = sampCat[idx];
+        const bool isGta = (state.catalogMode == CatalogMode::GtaSa);
+        size_t totalCount = 0;
+        int32_t showId = state.draftObj.modelId;
+        const char* showName = state.draftObj.name.c_str();
+        if (isGta) {
+            totalCount = state.gtaObjectIds.size();
+        } else {
+            totalCount = !state.sampRegisteredIndices.empty()
+                             ? state.sampRegisteredIndices.size()
+                             : GetSampCatalog().size();
+        }
+        const size_t idx = (totalCount > 0) ? (state.previewIndex % totalCount) : 0;
 
-        ImGui::Text("Preview Objek - SAMP");
+        ImGui::Text(isGta ? "Preview Objek - GTA SA" : "Preview Objek - SAMP");
         ImGui::Separator();
-        ImGui::TextColored(kMuted, "Urutan: %zu / %zu", idx + 1, sampCount);
-        ImGui::Text("Model ID: %u", static_cast<unsigned>(def.modelId));
-        ImGui::TextWrapped("Nama: %s", def.name.c_str());
+        ImGui::TextColored(kMuted, "Urutan: %zu / %zu", totalCount > 0 ? (idx + 1) : 0, totalCount);
+        ImGui::Text("Model ID: %d", showId);
+        ImGui::TextWrapped("Nama: %s", showName);
         ImGui::Spacing();
 
         if (ImGui::Button("< Sebelumnya##prev_obj", ImVec2(halfW, 42.0f * s)) && cb.onPreviewStep) {
@@ -422,6 +447,14 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         ImGui::SameLine();
         if (ImGui::Button("Berikutnya >##next_obj", ImVec2(halfW, 42.0f * s)) && cb.onPreviewStep) {
             cb.onPreviewStep(1);
+        }
+
+        if (ImGui::Button("-10##prev_10", ImVec2(halfW, 34.0f * s)) && cb.onPreviewStep) {
+            cb.onPreviewStep(-10);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+10##next_10", ImVec2(halfW, 34.0f * s)) && cb.onPreviewStep) {
+            cb.onPreviewStep(10);
         }
 
         ImGui::Spacing();

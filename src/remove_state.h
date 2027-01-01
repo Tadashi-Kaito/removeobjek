@@ -28,6 +28,11 @@ enum class MapView {
     Transform
 };
 
+enum class CatalogMode {
+    GtaSa = 0,
+    Samp = 1
+};
+
 struct Vec3 {
     float x = 0.0f;
     float y = 0.0f;
@@ -104,6 +109,10 @@ struct RemoveState {
     uint64_t nextMapId = 1;
     uint64_t nextPlacedObjId = 1;
     uint64_t activeMapId = 0;
+    CatalogMode catalogMode = CatalogMode::GtaSa;
+    std::vector<int32_t> gtaObjectIds;
+    std::vector<size_t> sampRegisteredIndices;
+    bool catalogsScanned = false;
     size_t previewIndex = 0;
     bool editingExistingObj = false;
     PlacedObject draftObj {};
