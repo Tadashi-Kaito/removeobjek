@@ -374,9 +374,21 @@ bool LoadMapsFromJson(const std::string& dataRoot,
                                 ExtractNumber(objJson, "ry", ry);
                                 ExtractNumber(objJson, "rz", rz);
                                 ExtractNumber(objJson, "scale", sc);
+                                ExtractNumber(objJson, "sx", sx);
+                                ExtractNumber(objJson, "sy", sy);
+                                ExtractNumber(objJson, "sz", sz);
+                                ExtractNumber(objJson, "move_step", ms);
+                                ExtractNumber(objJson, "size_step", ss);
+                                ExtractNumber(objJson, "rotate_step", rs);
                                 po.pos = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
                                 po.rot = { static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz) };
                                 po.scale = (sc >= 0.05 && sc <= 10.0) ? static_cast<float>(sc) : 1.0f;
+                                po.scale3 = { static_cast<float>((sx >= 0.05 && sx <= 10.0) ? sx : sc),
+                                              static_cast<float>((sy >= 0.05 && sy <= 10.0) ? sy : sc),
+                                              static_cast<float>((sz >= 0.05 && sz <= 10.0) ? sz : sc) };
+                                po.moveStep = (ms >= 0.05 && ms <= 5.0) ? static_cast<float>(ms) : 0.25f;
+                                po.sizeStep = (ss >= 0.05 && ss <= 1.0) ? static_cast<float>(ss) : 0.05f;
+                                po.rotateStep = (rs >= 1.0 && rs <= 90.0) ? static_cast<float>(rs) : 5.0f;
                                 m.objects.push_back(po);
                             }
                         }
