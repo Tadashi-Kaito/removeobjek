@@ -25,7 +25,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.6, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.8, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -73,6 +73,9 @@ using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 using RequestModelFn       = void (*)(int, int);
 using LoadRequestedFn      = void (*)(bool);
 using HasModelLoadedFn     = bool (*)(int);
+using AddPedModelFn        = void* (*)(int);
+using SetModelColModelFn   = void (*)(void*, void*, bool);
+using RequestSpecialModelFn = void (*)(int, const char*, int);
 using ObjectCreate1Fn      = void* (*)(int);
 using ObjectCreate2Fn      = void* (*)(int, bool);
 using ObjectNewFn          = void* (*)(size_t);
@@ -140,6 +143,12 @@ static volatile uint8_t*    g_codePause = nullptr;
 static RequestModelFn       g_requestModel = nullptr;
 static LoadRequestedFn      g_loadRequested = nullptr;
 static HasModelLoadedFn     g_hasModelLoaded = nullptr;
+static AddPedModelFn        g_addPedModel = nullptr;
+static SetModelColModelFn   g_setModelColModel = nullptr;
+static RequestSpecialModelFn g_requestSpecialModel = nullptr;
+static void*                g_tempPedColModel = nullptr;
+static bool                 g_specialPedModelInitialized[2] = { false, false };
+static bool                 g_specialPedRequestIssued[2] = { false, false };
 static ObjectCreate1Fn      g_objectCreate1 = nullptr;
 static ObjectCreate2Fn      g_objectCreate2 = nullptr;
 static ObjectNewFn          g_objectNew = nullptr;
@@ -327,7 +336,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.7.6 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.7.8 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -1142,6 +1151,117 @@ static void EnqueueActorCmd(const ActorCmd& cmd) {
     }
 }
 
+
+static bool EnsureSpecialMissionPedModel(int32_t modelId, std::string& outStatus) {
+    int slot = -1;
+    const char* modelName = nullptr;
+    if (modelId == 1) {
+        slot = 0;
+        modelName = "TRUTH";
+    } else if (modelId == 2) {
+        slot = 1;
+        modelName = "MACCER";
+    } else {
+        return true;
+    }
+
+    if (!g_modelInfoPtrs) {
+        outStatus = "Tabel model GTA belum tersedia untuk aktor khusus.";
+        WriteLog("SpecialPed blocked: model-info table unavailable id=%d.", modelId);
+        return false;
+    }
+
+    void* modelInfo = g_modelInfoPtrs[modelId];
+    if (!g_specialPedModelInitialized[slot]) {
+        if (!g_addPedModel || !g_setModelColModel || !g_tempPedColModel) {
+            outStatus = "Simbol inisialisasi model khusus " + std::string(modelName) + " belum tersedia.";
+            WriteLog("SpecialPed blocked: missing setup symbols id=%d add=%p setCol=%p pedCol=%p.",
+                     modelId, reinterpret_cast<void*>(g_addPedModel),
+                     reinterpret_cast<void*>(g_setModelColModel), g_tempPedColModel);
+            return false;
+        }
+
+        // Special mission slots must receive a fresh CPedModelInfo even when another
+        // component has already left a non-null model-info pointer in the slot.
+        // This mirrors the game's special-character setup used by SA compatibility layers.
+        void* previousModelInfo = modelInfo;
+        modelInfo = g_addPedModel(modelId);
+        if (!modelInfo || reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) {
+            outStatus = "Gagal membuat data model khusus " + std::string(modelName) + ".";
+            WriteLog("SpecialPed registration failed: AddPedModel returned %p for id=%d previous=%p.",
+                     modelInfo, modelId, previousModelInfo);
+            return false;
+        }
+
+        if (g_modelInfoPtrs[modelId] != modelInfo) {
+            outStatus = "Registrasi data model khusus " + std::string(modelName) + " tidak cocok.";
+            WriteLog("SpecialPed registration mismatch: id=%d returned=%p table=%p previous=%p.",
+                     modelId, modelInfo, g_modelInfoPtrs[modelId], previousModelInfo);
+            return false;
+        }
+
+        // AddPedModel initializes a fresh CPedModelInfo. Attach the shared pedestrian
+        // collision model required by the game before asking the streamer for its DFF/TXD.
+        g_setModelColModel(modelInfo, g_tempPedColModel, false);
+        g_specialPedModelInitialized[slot] = true;
+        WriteLog("SpecialPed model-info initialized: id=%d name=%s previous=%p info=%p col=%p.",
+                 modelId, modelName, previousModelInfo, modelInfo, g_tempPedColModel);
+    } else {
+        modelInfo = g_modelInfoPtrs[modelId];
+    }
+
+    if (reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) {
+        outStatus = "Data model khusus " + std::string(modelName) + " tidak valid.";
+        WriteLog("SpecialPed invalid model-info pointer: id=%d info=%p.", modelId, modelInfo);
+        return false;
+    }
+
+    auto** vtable = *reinterpret_cast<void***>(modelInfo);
+    if (!vtable || !vtable[5]) {
+        outStatus = "Tipe data model khusus " + std::string(modelName) + " tidak valid.";
+        WriteLog("SpecialPed invalid model-info vtable: id=%d info=%p vtable=%p.",
+                 modelId, modelInfo, vtable ? *reinterpret_cast<void**>(vtable) : nullptr);
+        return false;
+    }
+
+    using GetModelTypeFn = uint8_t (*)(void*);
+    const uint8_t modelType = reinterpret_cast<GetModelTypeFn>(vtable[5])(modelInfo);
+    if (modelType != 7) { // MI_TYPE_PED
+        outStatus = "ID " + std::to_string(modelId) + " bukan data model ped.";
+        WriteLog("SpecialPed wrong model type: id=%d info=%p type=%u expected=7.",
+                 modelId, modelInfo, static_cast<unsigned>(modelType));
+        return false;
+    }
+
+    const auto* layout = reinterpret_cast<const BaseModelInfo64Layout*>(modelInfo);
+    if (!layout->colModel) {
+        if (!g_setModelColModel || !g_tempPedColModel) {
+            outStatus = "Collision model khusus " + std::string(modelName) + " belum tersedia.";
+            WriteLog("SpecialPed missing collision model: id=%d info=%p setCol=%p pedCol=%p.",
+                     modelId, modelInfo, reinterpret_cast<void*>(g_setModelColModel), g_tempPedColModel);
+            return false;
+        }
+        g_setModelColModel(modelInfo, g_tempPedColModel, false);
+    }
+
+    if (!g_requestSpecialModel) {
+        outStatus = "Streaming khusus " + std::string(modelName) + " tidak tersedia.";
+        WriteLog("SpecialPed blocked: CStreaming::RequestSpecialModel missing for id=%d.", modelId);
+        return false;
+    }
+
+    if (!g_specialPedRequestIssued[slot]) {
+        // Truth and Maccer are mission models in slots 1 and 2, not ordinary peds.ide
+        // entries. RequestSpecialModel assigns their DFF/TXD streaming metadata by name.
+        g_requestSpecialModel(modelId, modelName, 2); // STRFLAG_DONTDELETE
+        g_specialPedRequestIssued[slot] = true;
+        WriteLog("SpecialPed streaming request issued: id=%d name=%s info=%p.",
+                 modelId, modelName, modelInfo);
+    }
+
+    return true;
+}
+
 static void* GetPedModelRwObject(int32_t modelId,
                                   void** outModelInfo = nullptr,
                                   uint8_t* outModelType = nullptr) {
@@ -1417,6 +1537,9 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor,
     }
     if (actor.modelId <= 0 || actor.modelId > 312) {
         outStatus = "ID skin aktor tidak valid: " + std::to_string(actor.modelId);
+        return nullptr;
+    }
+    if (!EnsureSpecialMissionPedModel(actor.modelId, outStatus)) {
         return nullptr;
     }
     // CStreaming::HasModelLoaded is inline in the Android 2.10 headers and is
@@ -3798,7 +3921,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.6 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.8 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -3824,6 +3947,10 @@ ON_MOD_LOAD() {
         g_requestModel       = reinterpret_cast<RequestModelFn>(aml->GetSym(gameLib, "_ZN10CStreaming12RequestModelEii"));
         g_loadRequested      = reinterpret_cast<LoadRequestedFn>(aml->GetSym(gameLib, "_ZN10CStreaming22LoadAllRequestedModelsEb"));
         g_hasModelLoaded     = reinterpret_cast<HasModelLoadedFn>(aml->GetSym(gameLib, "_ZN10CStreaming14HasModelLoadedEi"));
+        g_addPedModel        = reinterpret_cast<AddPedModelFn>(aml->GetSym(gameLib, "_ZN10CModelInfo11AddPedModelEi"));
+        g_setModelColModel   = reinterpret_cast<SetModelColModelFn>(aml->GetSym(gameLib, "_ZN14CBaseModelInfo11SetColModelEP9CColModelb"));
+        g_requestSpecialModel = reinterpret_cast<RequestSpecialModelFn>(aml->GetSym(gameLib, "_ZN10CStreaming19RequestSpecialModelEiPKci"));
+        g_tempPedColModel    = reinterpret_cast<void*>(aml->GetSym(gameLib, "_ZN14CTempColModels15ms_colModelPed1E"));
         g_objectCreate1      = reinterpret_cast<ObjectCreate1Fn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEi"));
         g_objectCreate2      = reinterpret_cast<ObjectCreate2Fn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEib"));
         g_objectNew          = reinterpret_cast<ObjectNewFn>(aml->GetSym(gameLib, "_ZN7CObjectnwEm"));
@@ -3871,6 +3998,11 @@ ON_MOD_LOAD() {
 
         g_state.hasPedCreate = HasPedCreator();
         g_state.hasAnimApi   = (g_getAnimBlock != nullptr && g_getAnim != nullptr && (g_addAnim != nullptr || g_blendAnim != nullptr));
+        WriteLog("SpecialPedSymbols: addPedModel=%p setColModel=%p pedCol=%p requestSpecial=%p.",
+                 reinterpret_cast<void*>(g_addPedModel),
+                 reinterpret_cast<void*>(g_setModelColModel),
+                 g_tempPedColModel,
+                 reinterpret_cast<void*>(g_requestSpecialModel));
         WriteLog("ActorSymbols: pedPool=%p getPed=%p civNew=%p civCtor=%p popAdd=%p popRemove=%p setPosn=%p setHdg=%p createdBy=%p bonePos=%p animBlk=%p animIdx=%p getAnim=%p addAnim=%p blendAnim=%p remAnim=%p",
                  reinterpret_cast<void*>(g_pedPoolPtr),
                  reinterpret_cast<void*>(g_getPed),
