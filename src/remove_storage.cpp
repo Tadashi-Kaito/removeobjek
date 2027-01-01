@@ -374,6 +374,7 @@ bool LoadMapsFromJson(const std::string& dataRoot,
                                 ExtractNumber(objJson, "ry", ry);
                                 ExtractNumber(objJson, "rz", rz);
                                 ExtractNumber(objJson, "scale", sc);
+                                sx = sy = sz = sc;
                                 ExtractNumber(objJson, "sx", sx);
                                 ExtractNumber(objJson, "sy", sy);
                                 ExtractNumber(objJson, "sz", sz);
