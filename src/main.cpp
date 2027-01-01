@@ -203,7 +203,8 @@ static void WriteLog(const char* fmt, ...) {
     localtime_r(&now, &tmBuf);
     char ts[32];
     std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-    std::fprintf(f, "[%s] %s\n", ts, msg);
+    std::fprintf(f, "[%s] %s
+", ts, msg);
     std::fclose(f);
 }
 
@@ -238,7 +239,8 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.6.1 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.6.1 session start (log reset) ===
+", ts);
         std::fclose(f);
     }
 }
@@ -310,7 +312,9 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
         g_worldRemove(ent);
     }
 
-    const float sxScale = std::clamp(scale.x, 0.05f, 10.0f);\n    const float syScale = std::clamp(scale.y, 0.05f, 10.0f);\n    const float szScale = std::clamp(scale.z, 0.05f, 10.0f);
+    const float sxScale = std::clamp(scale.x, 0.05f, 10.0f);
+    const float syScale = std::clamp(scale.y, 0.05f, 10.0f);
+    const float szScale = std::clamp(scale.z, 0.05f, 10.0f);
     const float rx = rotDeg.x * 0.0174532925f;
     const float ry = rotDeg.y * 0.0174532925f;
     const float rz = rotDeg.z * 0.0174532925f;
