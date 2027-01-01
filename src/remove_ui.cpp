@@ -708,7 +708,6 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             state.draftObj.scale3.z = std::clamp(state.draftObj.scale3.z+state.draftObj.sizeStep, 0.05f, 10.0f);
             changed=true;
         }
-        ImGui::SameLine();
         if (ImGui::Button("Reset Ukuran (1.0x)", ImVec2(-1.0f, 34.0f*s))) {
             state.draftObj.scale3={1,1,1}; changed=true;
         }
