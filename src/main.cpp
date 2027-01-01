@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.7, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.8, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -227,7 +227,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.5.7 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.5.8 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -723,54 +723,232 @@ static bool ContainsAnyCI(const char* text, std::initializer_list<const char*> k
 }
 
 static ObjectSubCategory ClassifySampObjectName(const char* name) {
-    if (ContainsAnyCI(name, {"wall", "tembok", "brick", "barrier", "block", "concrete"}))
-        return ObjectSubCategory::Wall;
-    if (ContainsAnyCI(name, {"door", "gate", "pintu", "garage", "shutter", "lift"}))
-        return ObjectSubCategory::Door;
-    if (ContainsAnyCI(name, {"window", "glass", "pane", "jendela"}))
-        return ObjectSubCategory::Window;
-    if (ContainsAnyCI(name, {"fence", "rail", "pagar", "hedge", "bollard", "cone", "guard"}))
+    if (!name || !name[0]) return ObjectSubCategory::Furniture;
+
+    std::string nl;
+    for (const char* p = name; *p; ++p) {
+        char c = *p;
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        nl.push_back(c);
+    }
+
+    auto has = [&nl](std::initializer_list<const char*> keys) -> bool {
+        for (const char* k : keys) {
+            if (nl.find(k) != std::string::npos) return true;
+        }
+        return false;
+    };
+
+    // High-priority exact disambiguations (prevents false substring matches)
+    if (nl == "a51fencing" || nl == "a51fensin" || nl == "vehicle_barrier01" ||
+        nl == "cordonstand1" || nl == "policelinetape1")
         return ObjectSubCategory::Fence;
-    if (ContainsAnyCI(name, {"floor", "roof", "tile", "slab", "deck", "road", "bridge", "ramp", "stair", "step", "platform", "plaza", "pave", "asphalt"}))
-        return ObjectSubCategory::FloorRoad;
-    if (ContainsAnyCI(name, {"build", "house", "shop", "shed", "hut", "tower", "office", "hall", "pillar", "column", "arch", "tunnel", "bunker"}))
-        return ObjectSubCategory::Building;
-    if (ContainsAnyCI(name, {"tree", "palm", "bush", "plant", "flower", "grass", "ivy", "rock", "stone", "leaf", "wood", "log", "cactus"}))
-        return ObjectSubCategory::Nature;
-    if (ContainsAnyCI(name, {"light", "lamp", "neon", "glow", "beam", "torch", "candle", "lantern", "fire", "smoke", "spark", "disco", "spot"}))
+    if (nl == "beanie1" || nl == "fire_hat01" || nl == "fire_hat02" ||
+        nl == "pizzahat1" || nl == "burgershothat1" || nl == "cluckinbellhat1")
+        return ObjectSubCategory::AccessoryTool;
+    if (nl == "staffonlysign1" || nl == "fireexitsign1" || nl == "exitsign1" ||
+        nl == "samplogosmall" || nl == "samplogobig" || nl == "fbilogo1" ||
+        nl == "mapmarkerfire1" || nl == "mapmarkerlight1")
+        return ObjectSubCategory::SignMarker;
+    if (nl == "explosion_door" || nl == "prt_glass" || nl == "tree_hit_fir" ||
+        nl == "tree_hit_palm" || nl == "wallbust" || nl == "spraycanp" ||
+        nl == "ladderfiretrucklts1" || nl == "bloodpool1" || nl == "oilfloorstain1" ||
+        nl == "cutscenelighterfl" || nl == "chandelier1" || nl == "mirrorball1" ||
+        nl == "hanginglight1" || nl == "paperchaselight1" || nl == "flashlight1" ||
+        nl == "policelight1" || nl == "police_lights01" || nl == "police_lights02" ||
+        nl == "policevisorstrobe1" || nl == "towtrucklights1" || nl == "ambulancelights1" ||
+        nl == "ambulancelights2" || nl == "carrooflight1" || nl == "lcsmalllight1" ||
+        nl == "pointlightmoon1" || nl == "electricaloutlet1" || nl == "electricaloutlet2" ||
+        nl == "lightswitch1" || nl == "lightswitch2" || nl == "lightswitch3off" ||
+        nl == "lightswitch3on" || nl == "waterfall_end" ||
+        nl.rfind("water_", 0) == 0 || nl.rfind("forcefield", 0) == 0)
         return ObjectSubCategory::Light;
-    if (ContainsAnyCI(name, {"chair", "table", "desk", "bed", "sofa", "couch", "bench", "shelf", "cabinet", "wardrobe", "fridge", "stove", "toilet", "bath", "sink", "tv", "pc", "monitor", "stool", "rack", "crate", "box", "barrel", "drum"}))
+    if (nl == "doorkey1" || nl == "wineglass1" || nl == "cocktailglass1" ||
+        nl == "fireextpanel1" || nl == "blankmodel" || nl == "mplate1")
         return ObjectSubCategory::Furniture;
-    return ObjectSubCategory::Other;
+    if (nl == "window001" || nl == "lsmall_window01" || nl == "glasssphere1")
+        return ObjectSubCategory::Window;
+    if (nl == "firewood1" || nl == "firewoodlog1" || nl == "waterfall1" ||
+        nl == "waterfall2" || nl == "waterfallwater1" || nl == "cow1" ||
+        nl == "deer01" || nl == "bullhorns01" || nl == "theparrot1" ||
+        nl == "theparrot2" || nl == "pumpkin01" || nl == "biggreengloop1" ||
+        nl == "xmastree1" || nl == "fakesnow1")
+        return ObjectSubCategory::Nature;
+    if (nl == "firehoop1" || nl == "foamhoop1" || nl == "animtube" ||
+        nl == "rtexturebridge" || nl == "rtexturetube" || nl == "rtexturesphere" ||
+        nl == "rbfunnel" || nl == "rbhalfpipe" || nl == "vcwideloop1" ||
+        nl == "wateruvanimsphere1")
+        return ObjectSubCategory::TunnelTube;
+    if (nl == "bricksingle1" || nl == "stonepillar1" || nl == "lsprisonwalls1" ||
+        nl == "mihouse1intwalls1")
+        return ObjectSubCategory::Wall;
+    if (nl == "a51landbit1" || nl == "sfbuilding1land" || nl == "cslab01" ||
+        nl == "waterplane1" || nl == "waterplane2" || nl == "racefinishline1" ||
+        nl == "helipad1" || nl == "lsacarpark1" || nl == "lsbcarpark1" ||
+        nl == "footbridge1" || nl == "speed_bump01" || nl == "woodenstage1" ||
+        nl == "carfixerramp1" || nl == "carfixerramp2" || nl == "concretestair1" ||
+        nl == "spiralstair1" || nl == "quarterpipe1" || nl == "hugehalfpipe1" ||
+        nl == "meshrampbig" || nl == "cookieramp1" || nl == "garbagepileramp1" ||
+        nl == "cargobobplatform1" || nl == "islandbase1" || nl == "volcano" ||
+        nl == "base125mx125m1" || nl == "base250mx250m1" ||
+        nl.rfind("skydiveplatform", 0) == 0)
+        return ObjectSubCategory::FloorRoad;
+    if (nl == "ferriscagebit" || nl == "ferriscagebit01" || nl == "ferriswheelbit" ||
+        nl == "ferrisbasebit" || nl == "snowarc1" || nl == "snowplow1" ||
+        nl == "ufo" || nl == "crushedcarcube1" || nl == "cuntainer" ||
+        nl == "sfharryplums1" || nl == "samsitenondynamic" || nl == "paradropnondynamic" ||
+        nl == "magnocrane_03_2" || nl == "mp_sfpd_nocell" || nl == "roundbuilding1" ||
+        nl == "mallb_law02" || nl == "lsmall_shop01" || nl == "kyliebarnfixed1" ||
+        nl == "wellsfargobuild1" || nl == "lsappartments1" || nl == "lsbeachsideinsides" ||
+        nl == "zombotechbuilding1" || nl == "zombotechlab1" || nl == "dillimoregasext1" ||
+        nl == "dillimoregasint1" || nl == "mihouse1outside" || nl == "mihouse1inside" ||
+        nl == "sfbuilding1outside" || nl == "sfbuilding1inside")
+        return ObjectSubCategory::Building;
+    if (nl == "vcelevator1" || nl == "vcelevatorfront1" || nl == "lifttype1" ||
+        nl == "liftplatform1" || nl == "elevatordoor1" || nl == "elevatordoor2" ||
+        nl == "safedoor1" || nl == "lsoffice1door1" || nl == "caligulasvaultdoor" ||
+        nl == "gendoorint04static" || nl == "crdoor01new" || nl == "maintenancedoors1" ||
+        nl == "metalgate1" || nl == "sampmetalgate1" || nl == "lsprisongateeast" ||
+        nl == "lsprisongatesouth" || nl == "wellsfargogrgdoor1" || nl == "a51hangardoor1")
+        return ObjectSubCategory::Door;
+
+    // Eyewear must be checked BEFORE architectural glass/window
+    if (has({"glassestype", "policeglasses"}))
+        return ObjectSubCategory::AccessoryTool;
+
+    // Signs & Markers
+    if (has({"samproadsign", "7_11_sign", "forsale", "enexmarker", "mapmarker",
+             "arrowtype", "cpsize16", "kmb_goflag", "property_"}))
+        return ObjectSubCategory::SignMarker;
+
+    // Walls & Concrete blocks
+    if (nl.rfind("wall", 0) == 0 || nl.rfind("concrete", 0) == 0 ||
+        nl.rfind("cube", 0) == 0 || nl.rfind("metalpanel", 0) == 0)
+        return ObjectSubCategory::Wall;
+
+    // Doors & Gates
+    if (has({"pd_jail_door", "grgdoor", "door", "gate"}))
+        return ObjectSubCategory::Door;
+
+    // Windows & Architectural Glass
+    if (has({"tube50mglass", "window"}))
+        return ObjectSubCategory::Window;
+
+    // Fences, Cages & Boundaries
+    if (has({"fence", "fensin", "cage", "areaboundary"}))
+        return ObjectSubCategory::Fence;
+
+    // Stunt Tubes & Tunnels
+    if (has({"tube", "tunnel", "rb25m", "rb50m", "rt25m", "rt50m", "spiraltube"}))
+        return ObjectSubCategory::TunnelTube;
+
+    // Floors, Roads, Bridges, Land, Ramps
+    if (has({"mroad", "mbridge", "15x125road", "15x62_5road", "15x15road", "ropebridge",
+             "dancefloor", "plane", "edge62_", "hill", "landbit", "groundbit",
+             "mihouse1land", "rampt", "ramp360", "hugebowl", "funbox",
+             "wsdown", "wsstraight", "wsbend", "wsstart", "wsrocky", "wstubejoiner", "wsroadjoiner"}))
+        return ObjectSubCategory::FloorRoad;
+
+    // Buildings & Structures
+    if (has({"sfhouse", "lvhouse", "lshouse", "a51building", "ferris", "hot_air_balloon"}))
+        return ObjectSubCategory::Building;
+
+    // Nature
+    if (has({"grassclump", "grassplant"}))
+        return ObjectSubCategory::Nature;
+
+    // Lights & FX particles
+    if (has({"neontube", "discolight", "lightbeam", "bollardlight", "pinspotlight",
+             "metallightbars", "lightbar", "pointlight", "laserpointer",
+             "flame", "explosion_", "smoke", "prt_", "fire_", "blood_heli",
+             "boat_prop", "camflash", "carwashspray", "cementp", "cloudfast",
+             "coke_puff", "coke_trail", "exhale", "extinguisher", "gunflash",
+             "gunsmoke", "heli_dust", "insects", "jetpackp", "jetthrust",
+             "molotov_flame", "nitrop", "overheat_car", "petrolcan", "puke",
+             "shootlight", "tank_fire", "teargas", "vent", "ws_factorysmoke"}))
+        return ObjectSubCategory::Light;
+    if (nl == "fire")
+        return ObjectSubCategory::Light;
+
+    // Accessories, Wearables & Handheld Tools
+    if (has({"bandana", "mask", "beret", "hat", "helmet", "cap", "hair", "glasses",
+             "watchtype", "eyepatch", "swat", "policebadge", "policeradio",
+             "policecap", "policehat", "policeshield", "boxingglove", "balaclava",
+             "monocle", "moustache", "scarf", "headphone", "badge01", "cane01",
+             "handcuff", "holster", "fbiidcard", "insignia", "constructionvest",
+             "wboot", "cjelvishead", "hikerbackpack", "fishingrod", "wrench",
+             "crowbar", "hammer", "taser", "screwdriver", "rake", "chainsawdildo",
+             "pompom", "mobilephone", "whitephone", "pager", "telephone", "phone",
+             "keyboard", "laptop", "mechaniccomputer", "camera1", "broom1",
+             "spade1", "wooziesword", "wooziessword", "woozieshandfan", "sledgehammer"}))
+        return ObjectSubCategory::AccessoryTool;
+
+    // Everything remaining is Furniture / Interior / Everyday Props
+    return ObjectSubCategory::Furniture;
 }
 
 static ObjectSubCategory ClassifyGtaObjectId(int32_t id) {
-    if ((id >= 615 && id <= 906) || (id >= 3277 && id <= 3534))
+    // 1. Pohon / Tanaman (vegetation, trees, palms, bushes, desert rocks)
+    if ((id >= 615 && id <= 906) ||
+        (id >= 3277 && id <= 3279) || (id >= 3295 && id <= 3399) ||
+        (id >= 3425 && id <= 3457) || (id >= 3474 && id <= 3515) ||
+        (id >= 3525 && id <= 3534))
         return ObjectSubCategory::Nature;
-    if ((id >= 1211 && id <= 1236) || (id >= 1283 && id <= 1298) ||
-        (id >= 1350 && id <= 1352) || (id >= 3460 && id <= 3473) || (id >= 3516 && id <= 3524))
+
+    // 2. Lampu / Efek (streetlights, traffic lights, lamps, neon, lights)
+    if (id == 1211 || id == 1223 || id == 1226 || id == 1231 || id == 1232 ||
+        (id >= 1283 && id <= 1298) || id == 1315 || (id >= 1350 && id <= 1352) ||
+        (id >= 3460 && id <= 3473) || (id >= 3516 && id <= 3524) ||
+        (id >= 3853 && id <= 3855))
         return ObjectSubCategory::Light;
-    if (id == 1649 || (id >= 3850 && id <= 3879) || (id >= 19466 && id <= 19490))
+
+    // 3. Jendela / Kaca (breakable windows & glass panes)
+    if (id == 1649 || (id >= 3850 && id <= 3852) || (id >= 3856 && id <= 3879))
         return ObjectSubCategory::Window;
-    if ((id >= 966 && id <= 989) || (id >= 1491 && id <= 1569) ||
-        (id >= 2927 && id <= 2962) || (id >= 3029 && id <= 3037) || (id >= 3089 && id <= 3099))
+
+    // 4. Pintu / Gerbang (gates, garage doors, prison doors, interior doors)
+    if ((id >= 966 && id <= 969) || id == 971 || id == 975 || id == 976 ||
+        id == 980 || id == 988 || id == 989 ||
+        (id >= 1491 && id <= 1569) || (id >= 2927 && id <= 2962) ||
+        (id >= 3029 && id <= 3037) || (id >= 3089 && id <= 3099))
         return ObjectSubCategory::Door;
-    if ((id >= 970 && id <= 998) || (id >= 1407 && id <= 1483) || id == 3276 ||
+
+    // 5. Pagar / Pembatas (fences, railings, roadblocks, barbed wire)
+    if (id == 970 || (id >= 972 && id <= 974) || id == 978 || id == 979 ||
+        (id >= 981 && id <= 987) || (id >= 990 && id <= 998) ||
+        (id >= 1400 && id <= 1489) || id == 3276 ||
         (id >= 3280 && id <= 3294) || (id >= 3400 && id <= 3424) || id == 3749)
         return ObjectSubCategory::Fence;
-    if ((id >= 2910 && id <= 2926) || (id >= 2995 && id <= 3028) || (id >= 3045 && id <= 3088) ||
+
+    // 6. Tembok / Dinding (concrete walls, brick walls, panels, compound walls)
+    if ((id >= 2910 && id <= 2926) || (id >= 2995 && id <= 3028) ||
+        (id >= 3045 && id <= 3088) || id == 3274 || id == 3275 ||
         (id >= 8600 && id <= 8661) || (id >= 9800 && id <= 9899))
         return ObjectSubCategory::Wall;
+
+    // 7. Stunt / Tube / Terowongan (ramps, pipes, tunnels, stunt pieces)
+    if ((id >= 3038 && id <= 3044) || (id >= 3241 && id <= 3273) ||
+        (id >= 18449 && id <= 18631))
+        return ObjectSubCategory::TunnelTube;
+
+    // 8. Rambu / Marker (road signs, billboards, markers, traffic buoys)
+    if ((id >= 1327 && id <= 1349) || (id >= 1353 && id <= 1374))
+        return ObjectSubCategory::SignMarker;
+
+    // 9. Lantai / Atap / Jalan (floors, platforms, roads, bridges, terrain)
     if (id == 3095 || id == 3458 || (id >= 4550 && id <= 4999) ||
         (id >= 6900 && id <= 7199) || (id >= 8400 && id <= 8599))
         return ObjectSubCategory::FloorRoad;
-    if ((id >= 1400 && id <= 1675) || (id >= 1700 && id <= 1830) || (id >= 1900 && id <= 2881))
+
+    // 10. Furnitur / Properti (crates, barrels, street & interior furniture)
+    if ((id >= 907 && id <= 965) || (id >= 999 && id <= 1326) ||
+        (id >= 1375 && id <= 1399) || (id >= 1570 && id <= 1830) ||
+        (id >= 1831 && id <= 2909) || (id >= 2963 && id <= 2994) ||
+        (id >= 3100 && id <= 3240))
         return ObjectSubCategory::Furniture;
-    if ((id >= 3535 && id <= 3849) || (id >= 3880 && id <= 4549) ||
-        (id >= 5000 && id <= 6899) || (id >= 7200 && id <= 8399) ||
-        (id >= 8662 && id <= 9799) || (id >= 9900 && id <= 18448))
-        return ObjectSubCategory::Building;
-    return ObjectSubCategory::Other;
+
+    // 11. Bangunan / Struktur (buildings, houses, interiors, towers, warehouses)
+    return ObjectSubCategory::Building;
 }
 
 static void RefreshRegisteredCatalogsOnGameThread() {
@@ -1511,7 +1689,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.7 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.8 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);

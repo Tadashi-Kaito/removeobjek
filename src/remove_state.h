@@ -41,28 +41,32 @@ enum class ObjectSubCategory : uint8_t {
     Window,
     Fence,
     FloorRoad,
+    TunnelTube,
     Building,
     Nature,
     Light,
     Furniture,
-    Other,
+    SignMarker,
+    AccessoryTool,
     Count
 };
 
 inline const char* GetSubCategoryLabel(ObjectSubCategory cat) {
     switch (cat) {
-        case ObjectSubCategory::All:       return "Semua";
-        case ObjectSubCategory::Wall:      return "Tembok / Dinding";
-        case ObjectSubCategory::Door:      return "Pintu / Gerbang";
-        case ObjectSubCategory::Window:    return "Jendela / Kaca";
-        case ObjectSubCategory::Fence:     return "Pagar / Pembatas";
-        case ObjectSubCategory::FloorRoad: return "Lantai / Atap / Jalan";
-        case ObjectSubCategory::Building:  return "Bangunan / Struktur";
-        case ObjectSubCategory::Nature:    return "Pohon / Tanaman";
-        case ObjectSubCategory::Light:     return "Lampu / Efek";
-        case ObjectSubCategory::Furniture: return "Furnitur / Properti";
-        case ObjectSubCategory::Other:     return "Lainnya";
-        default:                           return "Semua";
+        case ObjectSubCategory::All:           return "Semua";
+        case ObjectSubCategory::Wall:          return "Tembok / Dinding";
+        case ObjectSubCategory::Door:          return "Pintu / Gerbang";
+        case ObjectSubCategory::Window:        return "Jendela / Kaca";
+        case ObjectSubCategory::Fence:         return "Pagar / Pembatas";
+        case ObjectSubCategory::FloorRoad:     return "Lantai / Atap / Jalan";
+        case ObjectSubCategory::TunnelTube:    return "Stunt / Tube / Terowongan";
+        case ObjectSubCategory::Building:      return "Bangunan / Struktur";
+        case ObjectSubCategory::Nature:        return "Pohon / Tanaman";
+        case ObjectSubCategory::Light:         return "Lampu / Efek";
+        case ObjectSubCategory::Furniture:     return "Furnitur / Properti";
+        case ObjectSubCategory::SignMarker:    return "Rambu / Marker";
+        case ObjectSubCategory::AccessoryTool: return "Aksesoris / Alat";
+        default:                               return "Semua";
     }
 }
 
@@ -135,7 +139,7 @@ struct RemoveState {
     float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Mapping state (v0.5.7: sub-categories for GTA SA & SA-MP)
+    // Mapping state (v0.5.8: accurate complete sub-categories (no Lainnya))
     MapView mapView = MapView::Home;
     char newMapNameBuf[40] = {};
     std::vector<MapProject> maps;
