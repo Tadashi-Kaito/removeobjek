@@ -157,6 +157,8 @@ static PopAddPedFn          g_popAddPed = nullptr;
 static PopulationRemovePedFn g_populationRemovePed = nullptr;
 static SetPosnFn            g_setPosn = nullptr;
 static SetHeadingFn         g_setHeading = nullptr;
+static SetHeadingFn         g_pedSetHeading = nullptr;
+static SetHeadingFn         g_pedSetAimRot = nullptr;
 static SetCharCreatedByFn   g_setCharCreatedBy = nullptr;
 static GetBonePosFn         g_getBonePos = nullptr;
 static GetAnimBlockFn       g_getAnimBlock = nullptr;
@@ -1220,12 +1222,23 @@ static float NormalizeAngleRad(float a) {
 static bool NeedsPedHeadingRepin(void* ped, float targetRotZDeg) {
     if (!ped || reinterpret_cast<uintptr_t>(ped) < 0x10000) return false;
     const uintptr_t base = reinterpret_cast<uintptr_t>(ped);
-    auto** matSlot = reinterpret_cast<float**>(base + 0x18);
-    if (!matSlot || !*matSlot || reinterpret_cast<uintptr_t>(*matSlot) < 0x10000) return false;
-    float* m = *matSlot;
     constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
-    const float curRad = std::atan2(m[1], m[0]);
     const float tgtRad = targetRotZDeg * kDegToRad;
+
+    // Check both the saved placement heading and the actual matrix heading.
+    const float placementRad = *reinterpret_cast<const float*>(base + 0x14);
+    if (std::isfinite(placementRad) &&
+        std::fabs(NormalizeAngleRad(tgtRad - placementRad)) > 0.03f) {
+        return true;
+    }
+
+    auto** matSlot = reinterpret_cast<float**>(base + 0x18);
+    // Retry the transform if the matrix is absent so ApplyPedTransform can allocate it.
+    if (!matSlot || !*matSlot || reinterpret_cast<uintptr_t>(*matSlot) < 0x10000) {
+        return true;
+    }
+    float* m = *matSlot;
+    const float curRad = std::atan2(m[1], m[0]);
     return std::fabs(NormalizeAngleRad(tgtRad - curRad)) > 0.03f;
 }
 
@@ -1251,9 +1264,18 @@ static void ApplyPedTransformOnGameThread(void* ped, const Vec3& pos, const Vec3
         g_setPosn(ped, pos.x, pos.y, pos.z);
     }
 
+    if (g_pedSetHeading) {
+        g_pedSetHeading(ped, rad);
+    }
+    if (g_pedSetAimRot) {
+        g_pedSetAimRot(ped, rad);
+    }
     if (g_setHeading) {
         g_setHeading(ped, rad);
     }
+
+    // Keep CPlaceable's saved placement heading synchronized with the matrix.
+    *reinterpret_cast<float*>(base + 0x14) = rad;
 
     // Allocate CPlaceable::m_matrix when needed; without it the heading cannot be written.
     auto** matSlot = reinterpret_cast<float**>(base + 0x18);
@@ -3947,6 +3969,8 @@ ON_MOD_LOAD() {
         g_populationRemovePed = reinterpret_cast<PopulationRemovePedFn>(aml->GetSym(gameLib, "_ZN11CPopulation9RemovePedEP4CPed"));
         g_setPosn           = reinterpret_cast<SetPosnFn>(aml->GetSym(gameLib, "_ZN10CPlaceable7SetPosnEfff"));
         g_setHeading        = reinterpret_cast<SetHeadingFn>(aml->GetSym(gameLib, "_ZN10CPlaceable10SetHeadingEf"));
+        g_pedSetHeading     = reinterpret_cast<SetHeadingFn>(aml->GetSym(gameLib, "_ZN4CPed10SetHeadingEf"));
+        g_pedSetAimRot      = reinterpret_cast<SetHeadingFn>(aml->GetSym(gameLib, "_ZN4CPed17SetAimingRotationEf"));
         g_setCharCreatedBy  = reinterpret_cast<SetCharCreatedByFn>(aml->GetSym(gameLib, "_ZN4CPed16SetCharCreatedByEh"));
         g_getBonePos        = reinterpret_cast<GetBonePosFn>(aml->GetSym(gameLib, "_ZN4CPed15GetBonePositionER5RwV3djb"));
         g_getAnimBlock      = reinterpret_cast<GetAnimBlockFn>(aml->GetSym(gameLib, "_ZN12CAnimManager17GetAnimationBlockEPKc"));

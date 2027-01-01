@@ -1390,17 +1390,80 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
 
         BeginTouchScrollChild("##actor_prop_list", ImVec2(0, 0), s);
         const float rowW = ImGui::GetContentRegionAvail().x;
+        const float rowHalf = (rowW - sp) * 0.5f;
+
+        // Atur posisi dan rotasi objek pegangan yang sedang dipakai.
+        if (state.draftActor.heldModelId > 0) {
+            static float s_propPosStep = 0.05f;
+            static float s_propRotStep = 15.0f;
+            bool propChanged = false;
+
+            ImGui::TextColored(kAccent, "Atur Objek Pegangan: %s", state.draftActor.heldName.c_str());
+            ImGui::TextColored(kMuted, "Pos: %.2f, %.2f, %.2f | Rot: %.0f, %.0f, %.0f",
+                               state.draftActor.heldOffset.x, state.draftActor.heldOffset.y, state.draftActor.heldOffset.z,
+                               state.draftActor.heldRot.x, state.draftActor.heldRot.y, state.draftActor.heldRot.z);
+
+            static const float kPropPosSteps[5] = { 0.01f, 0.02f, 0.05f, 0.10f, 0.25f };
+            static const char* kPropPosLabels[5] = { "0.01", "0.02", "0.05", "0.10", "0.25" };
+            DrawStepSelector("prop_pos_step", &s_propPosStep, kPropPosSteps, kPropPosLabels, 5, btnAlpha, s);
+
+            if (ImGui::Button("X -##hp_xm", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.x -= s_propPosStep; propChanged = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("X +##hp_xp", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.x += s_propPosStep; propChanged = true; }
+            if (ImGui::Button("Y -##hp_ym", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.y -= s_propPosStep; propChanged = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("Y +##hp_yp", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.y += s_propPosStep; propChanged = true; }
+            if (ImGui::Button("Z -##hp_zm", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.z -= s_propPosStep; propChanged = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("Z +##hp_zp", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.z += s_propPosStep; propChanged = true; }
+
+            static const float kPropRotSteps[4] = { 5.0f, 15.0f, 45.0f, 90.0f };
+            static const char* kPropRotLabels[4] = { "5", "15", "45", "90" };
+            DrawStepSelector("prop_rot_step", &s_propRotStep, kPropRotSteps, kPropRotLabels, 4, btnAlpha, s);
+
+            if (ImGui::Button("RX -##hp_rxm", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.x = std::fmod(state.draftActor.heldRot.x - s_propRotStep + 360.0f, 360.0f); propChanged = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("RX +##hp_rxp", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.x = std::fmod(state.draftActor.heldRot.x + s_propRotStep, 360.0f); propChanged = true; }
+            if (ImGui::Button("RY -##hp_rym", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.y = std::fmod(state.draftActor.heldRot.y - s_propRotStep + 360.0f, 360.0f); propChanged = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("RY +##hp_ryp", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.y = std::fmod(state.draftActor.heldRot.y + s_propRotStep, 360.0f); propChanged = true; }
+            if (ImGui::Button("RZ -##hp_rzm", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.z = std::fmod(state.draftActor.heldRot.z - s_propRotStep + 360.0f, 360.0f); propChanged = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("RZ +##hp_rzp", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.z = std::fmod(state.draftActor.heldRot.z + s_propRotStep, 360.0f); propChanged = true; }
+
+            if (ImGui::Button("Reset Posisi & Rotasi##hp_rst", ImVec2(rowW, 28.0f * s))) {
+                state.draftActor.heldOffset = { 0.04f, 0.02f, 0.0f };
+                state.draftActor.heldRot = { 0.0f, 0.0f, 0.0f };
+                propChanged = true;
+            }
+
+            if (propChanged && cb.onActorSetHeldProp) {
+                cb.onActorSetHeldProp(state.draftActor.heldModelId, state.draftActor.heldName.c_str(),
+                                      state.draftActor.heldHand,
+                                      state.draftActor.heldOffset.x, state.draftActor.heldOffset.y, state.draftActor.heldOffset.z,
+                                      state.draftActor.heldRot.x, state.draftActor.heldRot.y, state.draftActor.heldRot.z);
+            }
+            ImGui::Separator();
+        }
+
         for (size_t i = 0; i < kHeldPropCount; ++i) {
             const HeldPropEntry& p = kHeldProps[i];
             ImGui::PushID(static_cast<int>(i));
             const bool active = (state.draftActor.heldModelId == p.modelId);
             ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(active ? kSuccess : ImVec4(0.18f, 0.21f, 0.29f, 1.0f), btnAlpha));
             ImGui::PushStyleColor(ImGuiCol_Text, active ? ImVec4(0.05f, 0.08f, 0.12f, 1.0f) : kText);
-            char lbl[96];
-            std::snprintf(lbl, sizeof(lbl), "%s (ID:%d)##prop_pick", p.name, p.modelId);
+            char lbl[128];
+            if (p.animLabel && p.animLabel[0]) {
+                std::snprintf(lbl, sizeof(lbl), "%s (ID:%d) • %s##prop_pick", p.name, p.modelId, p.animLabel);
+            } else {
+                std::snprintf(lbl, sizeof(lbl), "%s (ID:%d)##prop_pick", p.name, p.modelId);
+            }
             if (ImGui::Button(lbl, ImVec2(rowW, 34.0f * s)) && ScrollClickAllowed() && cb.onActorSetHeldProp) {
                 cb.onActorSetHeldProp(p.modelId, p.name, state.draftActor.heldHand,
                                       p.offX, p.offY, p.offZ, p.rotX, p.rotY, p.rotZ);
+                if (p.animBlock && p.animBlock[0] && p.animName && p.animName[0] && cb.onActorApplyAnim) {
+                    cb.onActorApplyAnim(p.animBlock, p.animName, p.animLabel ? p.animLabel : p.animName, true);
+                }
             }
             ImGui::PopStyleColor(2);
             ImGui::PopID();
