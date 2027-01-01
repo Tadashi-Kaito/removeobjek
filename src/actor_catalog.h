@@ -87,7 +87,10 @@ inline constexpr PedCatalogEntry kMalePeds[] = {
     { 285, "Pasukan SWAT",                 "Polisi" },
     { 286, "Agen FBI",                     "Polisi" },
     { 287, "Tentara (Army)",               "Militer" },
-    { 294, "Wu Zi Mu (Jas Hitam)",         "Bisnis" },
+    // Temporarily disabled: old crash dump recorded model ID 294 in the
+    // CPed::SetModelIndex -> RpAnimBlendClumpInit null-clump crash path.
+    // Keep disabled until the Android ModelExtras interaction is verified.
+
 };
 inline constexpr size_t kMalePedCount = sizeof(kMalePeds) / sizeof(kMalePeds[0]);
 
