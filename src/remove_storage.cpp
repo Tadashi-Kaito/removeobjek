@@ -15,7 +15,9 @@ static std::string EscapeJson(const std::string& s) {
         switch (c) {
             case '\"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
+            case '
+': out += "\
+"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
             default: out.push_back(c); break;
@@ -70,7 +72,8 @@ static bool ExtractString(const std::string& obj, const char* key, std::string& 
         char c = obj[i];
         if (c == '\\' && i + 1 < obj.size()) {
             char next = obj[++i];
-            if (next == 'n') res.push_back('\n');
+            if (next == 'n') res.push_back('
+');
             else if (next == 'r') res.push_back('\r');
             else if (next == 't') res.push_back('\t');
             else res.push_back(next);
@@ -148,35 +151,70 @@ static std::string ReadFileAll(const std::string& path) {
 static void AppendRulesJson(std::ostringstream& oss, const std::vector<RemoveRule>& rules, const char* indent) {
     for (size_t i = 0; i < rules.size(); ++i) {
         const RemoveRule& r = rules[i];
-        oss << indent << "  {\n";
-        oss << indent << "    \"id\": " << r.id << ",\n";
-        oss << indent << "    \"model_id\": " << r.modelId << ",\n";
-        oss << indent << "    \"x\": " << r.pos.x << ",\n";
-        oss << indent << "    \"y\": " << r.pos.y << ",\n";
-        oss << indent << "    \"z\": " << r.pos.z << ",\n";
-        oss << indent << "    \"radius\": " << r.radius << ",\n";
-        oss << indent << "    \"label\": \"" << EscapeJson(r.label) << "\",\n";
-        oss << indent << "    \"enabled\": " << (r.enabled ? "true" : "false") << "\n";
-        oss << indent << "  }" << (i + 1 < rules.size() ? "," : "") << "\n";
+        oss << indent << "  {
+";
+        oss << indent << "    \"id\": " << r.id << ",
+";
+        oss << indent << "    \"model_id\": " << r.modelId << ",
+";
+        oss << indent << "    \"x\": " << r.pos.x << ",
+";
+        oss << indent << "    \"y\": " << r.pos.y << ",
+";
+        oss << indent << "    \"z\": " << r.pos.z << ",
+";
+        oss << indent << "    \"radius\": " << r.radius << ",
+";
+        oss << indent << "    \"label\": \"" << EscapeJson(r.label) << "\",
+";
+        oss << indent << "    \"enabled\": " << (r.enabled ? "true" : "false") << "
+";
+        oss << indent << "  }" << (i + 1 < rules.size() ? "," : "") << "
+";
     }
 }
 
 static void AppendObjectsJson(std::ostringstream& oss, const std::vector<PlacedObject>& objects, const char* indent) {
     for (size_t j = 0; j < objects.size(); ++j) {
         const PlacedObject& o = objects[j];
-        oss << indent << "  {\n";
-        oss << indent << "    \"id\": " << o.id << ",\n";
-        oss << indent << "    \"model_id\": " << o.modelId << ",\n";
-        oss << indent << "    \"name\": \"" << EscapeJson(o.name) << "\",\n";
-        oss << indent << "    \"category\": \"" << EscapeJson(o.category) << "\",\n";
-        oss << indent << "    \"x\": " << o.pos.x << ",\n";
-        oss << indent << "    \"y\": " << o.pos.y << ",\n";
-        oss << indent << "    \"z\": " << o.pos.z << ",\n";
-        oss << indent << "    \"rx\": " << o.rot.x << ",\n";
-        oss << indent << "    \"ry\": " << o.rot.y << ",\n";
-        oss << indent << "    \"rz\": " << o.rot.z << ",\n";
-        oss << indent << "    \"scale\": " << o.scale << "\n";
-        oss << indent << "  }" << (j + 1 < objects.size() ? "," : "") << "\n";
+        oss << indent << "  {
+";
+        oss << indent << "    \"id\": " << o.id << ",
+";
+        oss << indent << "    \"model_id\": " << o.modelId << ",
+";
+        oss << indent << "    \"name\": \"" << EscapeJson(o.name) << "\",
+";
+        oss << indent << "    \"category\": \"" << EscapeJson(o.category) << "\",
+";
+        oss << indent << "    \"x\": " << o.pos.x << ",
+";
+        oss << indent << "    \"y\": " << o.pos.y << ",
+";
+        oss << indent << "    \"z\": " << o.pos.z << ",
+";
+        oss << indent << "    \"rx\": " << o.rot.x << ",
+";
+        oss << indent << "    \"ry\": " << o.rot.y << ",
+";
+        oss << indent << "    \"rz\": " << o.rot.z << ",
+";
+        oss << indent << "    \"scale\": " << o.scale << ",
+";
+        oss << indent << "    \"sx\": " << o.scale3.x << ",
+";
+        oss << indent << "    \"sy\": " << o.scale3.y << ",
+";
+        oss << indent << "    \"sz\": " << o.scale3.z << ",
+";
+        oss << indent << "    \"move_step\": " << o.moveStep << ",
+";
+        oss << indent << "    \"size_step\": " << o.sizeStep << ",
+";
+        oss << indent << "    \"rotate_step\": " << o.rotateStep << "
+";
+        oss << indent << "  }" << (j + 1 < objects.size() ? "," : "") << "
+";
     }
 }
 
@@ -256,20 +294,33 @@ bool SaveMapsAtomic(const std::string& dataRoot,
                     const std::vector<RemoveRule>& rules,
                     std::string* outError) {
     std::ostringstream oss;
-    oss << "{\n  \"version\": 2,\n  \"maps\": [\n";
+    oss << "{
+  \"version\": 2,
+  \"maps\": [
+";
     for (size_t i = 0; i < maps.size(); ++i) {
         const MapProject& m = maps[i];
-        oss << "    {\n";
-        oss << "      \"id\": " << m.id << ",\n";
-        oss << "      \"name\": \"" << EscapeJson(m.name) << "\",\n";
-        oss << "      \"objects\": [\n";
+        oss << "    {
+";
+        oss << "      \"id\": " << m.id << ",
+";
+        oss << "      \"name\": \"" << EscapeJson(m.name) << "\",
+";
+        oss << "      \"objects\": [
+";
         AppendObjectsJson(oss, m.objects, "      ");
-        oss << "      ]\n";
-        oss << "    }" << (i + 1 < maps.size() ? "," : "") << "\n";
+        oss << "      ]
+";
+        oss << "    }" << (i + 1 < maps.size() ? "," : "") << "
+";
     }
-    oss << "  ],\n  \"rules\": [\n";
+    oss << "  ],
+  \"rules\": [
+";
     AppendRulesJson(oss, rules, "  ");
-    oss << "  ]\n}\n";
+    oss << "  ]
+}
+";
     return WriteFileAtomic(MakeMapsJsonPath(dataRoot), oss.str(), outError);
 }
 
@@ -278,17 +329,26 @@ bool SaveMapFileAtomic(const std::string& dataRoot,
                        const std::vector<RemoveRule>& rules,
                        std::string* outError) {
     std::ostringstream oss;
-    oss << "{\n";
-    oss << "  \"version\": 2,\n";
-    oss << "  \"id\": " << map.id << ",\n";
-    oss << "  \"name\": \"" << EscapeJson(map.name) << "\",\n";
-    oss << "  \"objects\": [\n";
+    oss << "{
+";
+    oss << "  \"version\": 2,
+";
+    oss << "  \"id\": " << map.id << ",
+";
+    oss << "  \"name\": \"" << EscapeJson(map.name) << "\",
+";
+    oss << "  \"objects\": [
+";
     AppendObjectsJson(oss, map.objects, "  ");
-    oss << "  ],\n";
-    oss << "  \"rules\": [\n";
+    oss << "  ],
+";
+    oss << "  \"rules\": [
+";
     AppendRulesJson(oss, rules, "  ");
-    oss << "  ]\n";
-    oss << "}\n";
+    oss << "  ]
+";
+    oss << "}
+";
     return WriteFileAtomic(MakeMapFilePath(dataRoot, map.name), oss.str(), outError);
 }
 
@@ -359,6 +419,7 @@ bool LoadMapsFromJson(const std::string& dataRoot,
 
                                 PlacedObject po;
                                 double oid = 0.0, x = 0.0, y = 0.0, z = 0.0, rx = 0.0, ry = 0.0, rz = 0.0, sc = 1.0;
+                                double sx = 1.0, sy = 1.0, sz = 1.0, ms = 0.25, ss = 0.05, rs = 5.0;
                                 if (ExtractNumber(objJson, "id", oid) && oid > 0.0) po.id = static_cast<uint64_t>(oid);
                                 else po.id = maxObjId + 1;
                                 if (po.id > maxObjId) maxObjId = po.id;
@@ -374,9 +435,22 @@ bool LoadMapsFromJson(const std::string& dataRoot,
                                 ExtractNumber(objJson, "ry", ry);
                                 ExtractNumber(objJson, "rz", rz);
                                 ExtractNumber(objJson, "scale", sc);
+                                sx = sy = sz = sc;
+                                ExtractNumber(objJson, "sx", sx);
+                                ExtractNumber(objJson, "sy", sy);
+                                ExtractNumber(objJson, "sz", sz);
+                                ExtractNumber(objJson, "move_step", ms);
+                                ExtractNumber(objJson, "size_step", ss);
+                                ExtractNumber(objJson, "rotate_step", rs);
                                 po.pos = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
                                 po.rot = { static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz) };
                                 po.scale = (sc >= 0.05 && sc <= 10.0) ? static_cast<float>(sc) : 1.0f;
+                                po.scale3 = { static_cast<float>((sx >= 0.05 && sx <= 10.0) ? sx : sc),
+                                              static_cast<float>((sy >= 0.05 && sy <= 10.0) ? sy : sc),
+                                              static_cast<float>((sz >= 0.05 && sz <= 10.0) ? sz : sc) };
+                                po.moveStep = (ms >= 0.05 && ms <= 5.0) ? static_cast<float>(ms) : 0.25f;
+                                po.sizeStep = (ss >= 0.05 && ss <= 1.0) ? static_cast<float>(ss) : 0.05f;
+                                po.rotateStep = (rs >= 1.0 && rs <= 90.0) ? static_cast<float>(rs) : 5.0f;
                                 m.objects.push_back(po);
                             }
                         }
