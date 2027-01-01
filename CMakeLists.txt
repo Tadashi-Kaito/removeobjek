@@ -14,6 +14,8 @@ add_library(DamzMapEditor SHARED
     src/main.cpp
 )
 
+set_target_properties(DamzMapEditor PROPERTIES OUTPUT_NAME "DamzRemoveObject64")
+
 target_include_directories(DamzMapEditor PRIVATE
     src
     ${AML_DIR}
