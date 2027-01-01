@@ -18,10 +18,12 @@ struct RemoveUiCallbacks {
     std::function<void()> onReloadJson;
     std::function<void()> onClearAll;
 
-    // Mapping / object spawning callbacks (v0.5.7: sub-categories)
+    // Mapping / object spawning callbacks (v0.6.1: save/unload active map + transform fix)
     std::function<void()> onCreateMap;
     std::function<void(uint64_t mapId)> onOpenMap;
     std::function<void(uint64_t mapId)> onDeleteMap;
+    std::function<void()> onSaveActiveMap;
+    std::function<void()> onUnloadActiveMap;
     std::function<void()> onSelectCategoryGta;
     std::function<void()> onSelectCategorySamp;
     std::function<void(ObjectSubCategory cat)> onSelectSubCategory;
