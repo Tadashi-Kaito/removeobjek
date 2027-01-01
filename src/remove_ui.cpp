@@ -404,6 +404,7 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float keyH = 34.0f * s;
 
+    // Row 1: 1-9, 0 (10 keys)
     const char* row1 = "1234567890";
     const float w10 = std::max(20.0f, (availW - spacing * 9.0f) / 10.0f);
     for (int i = 0; i < 10; ++i) {
@@ -415,6 +416,7 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
+    // Row 2: QWERTYUIOP (10 keys)
     const char* row2 = "QWERTYUIOP";
     for (int i = 0; i < 10; ++i) {
         if (i > 0) ImGui::SameLine();
@@ -425,6 +427,7 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
+    // Row 3: ASDFGHJKL (9 keys)
     const char* row3 = "ASDFGHJKL";
     const float w9 = std::max(22.0f, (availW - spacing * 8.0f) / 9.0f);
     for (int i = 0; i < 9; ++i) {
@@ -436,6 +439,7 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
+    // Row 4: ZXCVBNM (7 keys)
     const char* row4 = "ZXCVBNM";
     const float w7 = std::max(26.0f, (availW - spacing * 6.0f) / 7.0f);
     for (int i = 0; i < 7; ++i) {
@@ -447,6 +451,7 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
+    // Row 5: SPASI | HAPUS | CLEAR
     const float spaceW = availW * 0.48f;
     const float actW = std::max(40.0f, (availW - spaceW - spacing * 2.0f) * 0.5f);
     if (ImGui::Button("SPASI##kb_sp", ImVec2(spaceW, keyH))) {
@@ -782,6 +787,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         const float prevRotStep = state.rotStep;
         bool changed = false;
 
+        // --- POSISI & KECEPATAN GERAK (0.01 - 20.0, tombol saja tanpa slider) ---
         ImGui::TextColored(kText, "Posisi  (X:%.2f  Y:%.2f  Z:%.2f)",
                            state.draftObj.pos.x, state.draftObj.pos.y, state.draftObj.pos.z);
         state.moveStep = std::clamp(state.moveStep, 0.01f, 20.0f);
@@ -869,6 +875,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         }
         ImGui::PopStyleColor(2);
 
+        // --- UKURAN / PANJANG / LEBAR / TINGGI (tombol saja) ---
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(kText, "Ukuran  (L:%.2f  P:%.2f  T:%.2f)",
@@ -935,6 +942,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             changed = true;
         }
 
+        // --- ROTASI (tombol saja, tanpa slider) ---
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(kText, "Rotasi  (X:%.0f  Y:%.0f  Z:%.0f)",
@@ -1005,6 +1013,8 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
     }
 }
 
+// Draws Model ID labels ONLY directly on each projected 3D object/building
+
 static void DrawActorPropNumpad(RemoveState& state, float s) {
     const float sp = ImGui::GetStyle().ItemSpacing.x;
     const float btnW = (ImGui::GetContentRegionAvail().x - sp * 2.0f) / 3.0f;
@@ -1046,26 +1056,38 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
     const float availW = ImGui::GetContentRegionAvail().x;
     const float halfW = (availW - sp) * 0.5f;
 
+    // Status line
     ImGui::TextColored(kMuted, "%s", state.actorStatus.c_str());
     if (!state.hasPedCreate) {
         ImGui::TextColored(kDanger, "Simbol spawn aktor belum aktif (cek log).");
     }
     ImGui::Separator();
 
+    // ========================================================
+    // 1. HOME: List Aktor Ter-spawn + Tombol Spawn Male/Female
+    // ========================================================
     if (state.actorView == ActorView::Home) {
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
         if (ImGui::Button("+ Spawn MALE##act_go_male", ImVec2(halfW, 38.0f * s)) && ScrollClickAllowed()) {
-            state.actorGender = ActorGender::Male;
-            state.actorView = ActorView::Catalog;
+            if (cb.onActorSelectGender) {
+                cb.onActorSelectGender(ActorGender::Male);
+            } else {
+                state.actorGender = ActorGender::Male;
+                state.actorView = ActorView::Preview;
+            }
         }
         ImGui::PopStyleColor(2);
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.75f, 0.25f, 0.55f, 1.0f), btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
         if (ImGui::Button("+ Spawn FEMALE##act_go_female", ImVec2(halfW, 38.0f * s)) && ScrollClickAllowed()) {
-            state.actorGender = ActorGender::Female;
-            state.actorView = ActorView::Catalog;
+            if (cb.onActorSelectGender) {
+                cb.onActorSelectGender(ActorGender::Female);
+            } else {
+                state.actorGender = ActorGender::Female;
+                state.actorView = ActorView::Preview;
+            }
         }
         ImGui::PopStyleColor(2);
 
@@ -1123,6 +1145,80 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         return;
     }
 
+    // ========================================================
+    // 2. PREVIEW: Live preview aktor (Sebelumnya / Berikutnya / PILIH / BATAL)
+    // ========================================================
+    if (state.actorView == ActorView::Preview) {
+        const float tabH = 34.0f * s;
+        if (DrawSegTab("MALE##act_prev_tab_m", state.actorGender == ActorGender::Male, state.uiOpacity, tabH, halfW)) {
+            if (state.actorGender != ActorGender::Male) {
+                if (cb.onActorSelectGender) cb.onActorSelectGender(ActorGender::Male);
+                else state.actorGender = ActorGender::Male;
+            }
+        }
+        ImGui::SameLine();
+        if (DrawSegTab("FEMALE##act_prev_tab_f", state.actorGender == ActorGender::Female, state.uiOpacity, tabH, halfW)) {
+            if (state.actorGender != ActorGender::Female) {
+                if (cb.onActorSelectGender) cb.onActorSelectGender(ActorGender::Female);
+                else state.actorGender = ActorGender::Female;
+            }
+        }
+        ImGui::Separator();
+
+        const PedCatalogEntry* list = (state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
+        const size_t totalCount = (state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
+        const size_t idx = (totalCount > 0) ? (state.actorPreviewIndex % totalCount) : 0;
+        const char* genderLabel = (state.actorGender == ActorGender::Female) ? "FEMALE" : "MALE";
+        const int32_t showId = (totalCount > 0) ? list[idx].modelId : state.actorPreviewModelId;
+        const char* showName = (totalCount > 0) ? list[idx].name : state.actorPreviewName.c_str();
+        const char* showTag = (totalCount > 0) ? list[idx].tag : state.actorPreviewTag.c_str();
+
+        ImGui::TextColored(kAccent, "Preview %s", genderLabel);
+        ImGui::TextColored(kMuted, "Urutan: %zu / %zu", totalCount > 0 ? (idx + 1) : 0, totalCount);
+        ImGui::Text("Skin ID: %d  [%s]", showId, showTag);
+        ImGui::TextWrapped("Nama: %s", showName);
+        ImGui::Spacing();
+
+        if (ImGui::Button("< Sebelumnya##act_prev_obj", ImVec2(halfW, 42.0f * s)) && cb.onActorPreviewStep) {
+            cb.onActorPreviewStep(-1);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Berikutnya >##act_next_obj", ImVec2(halfW, 42.0f * s)) && cb.onActorPreviewStep) {
+            cb.onActorPreviewStep(1);
+        }
+
+        if (ImGui::Button("-5##act_prev_5", ImVec2(halfW, 34.0f * s)) && cb.onActorPreviewStep) {
+            cb.onActorPreviewStep(-5);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+5##act_next_5", ImVec2(halfW, 34.0f * s)) && cb.onActorPreviewStep) {
+            cb.onActorPreviewStep(5);
+        }
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("PILIH##act_preview_pick", ImVec2(-1.0f, 44.0f * s)) && cb.onActorPreviewPick) {
+            cb.onActorPreviewPick();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.12f, 0.15f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+        if (ImGui::Button("BATAL##act_preview_cancel", ImVec2(-1.0f, 38.0f * s)) && cb.onActorPreviewCancel) {
+            cb.onActorPreviewCancel();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", state.actorStatus.c_str());
+        return;
+    }
+
+    // ========================================================
+    // 2b. CATALOG (fallback lama)
+    // ========================================================
     if (state.actorView == ActorView::Catalog) {
         if (ImGui::Button("< Kembali##act_cat_back", ImVec2(availW, 32.0f * s)) && ScrollClickAllowed()) {
             state.actorView = ActorView::Home;
@@ -1166,6 +1262,9 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         return;
     }
 
+    // ========================================================
+    // 3. ANIMS: Pilihan Animasi Lengkap
+    // ========================================================
     if (state.actorView == ActorView::Anims) {
         if (ImGui::Button("< Kembali ke Posisi##act_anim_back", ImVec2(halfW, 32.0f * s)) && ScrollClickAllowed()) {
             state.actorView = ActorView::Transform;
@@ -1182,6 +1281,7 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         ImGui::TextColored(kSuccess, "Aktif: %s",
                            state.draftActor.animLabel.empty() ? "(Tidak ada)" : state.draftActor.animLabel.c_str());
 
+        // Filter kategori anim (2 baris rapi)
         const int perRow = 3;
         const float catW = (availW - sp * (perRow - 1)) / perRow;
         for (int c = 0; c < kAnimCategoryCount; ++c) {
@@ -1219,6 +1319,9 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         return;
     }
 
+    // ========================================================
+    // 4. PROPS: Pegang Objek (Obeng, Sapu, dll. + ID Manual)
+    // ========================================================
     if (state.actorView == ActorView::Props) {
         if (ImGui::Button("< Kembali ke Posisi##act_prop_back", ImVec2(halfW, 32.0f * s)) && ScrollClickAllowed()) {
             state.actorView = ActorView::Transform;
@@ -1236,6 +1339,7 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         ImGui::TextColored(kSuccess, "Dipegang: %s",
                            state.draftActor.heldModelId > 0 ? state.draftActor.heldName.c_str() : "(Kosong)");
 
+        // Pilih tangan
         if (DrawSegTab("Tangan Kanan##hand_r", state.draftActor.heldHand == 0, state.uiOpacity, 30.0f * s, halfW)) {
             state.draftActor.heldHand = 0;
             if (state.draftActor.heldModelId > 0 && cb.onActorSetHeldProp) {
@@ -1254,6 +1358,7 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
             }
         }
 
+        // Input ID objek manual (GTA SA / SAMP)
         ImGui::Spacing();
         const float numToggleW = 68.0f * s;
         const float applyW = 74.0f * s;
@@ -1304,6 +1409,9 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         return;
     }
 
+    // ========================================================
+    // 5. TRANSFORM: Posisi + Rotasi (TANPA SCALE) + Anim + Pegang
+    // ========================================================
     BeginTouchScrollChild("##actor_transform_scroll", ImVec2(0, 0), s);
     const float tfW = ImGui::GetContentRegionAvail().x;
     const float tfHalf = (tfW - sp) * 0.5f;
@@ -1315,6 +1423,7 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
     ImGui::TextColored(kMuted, "ID: %d  [%s]", state.draftActor.modelId, gTag);
     ImGui::Separator();
 
+    // --- ANIM & PEGANG OBJEK ---
     char animBtn[80];
     std::snprintf(animBtn, sizeof(animBtn), "Anim: %s##act_open_anim",
                   state.draftActor.animLabel.empty() ? "Pilih..." : state.draftActor.animLabel.c_str());
@@ -1335,6 +1444,7 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
     }
     ImGui::PopStyleColor(2);
 
+    // --- POSISI ---
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored(kText, "Posisi  (X:%.2f  Y:%.2f  Z:%.2f)",
@@ -1410,6 +1520,7 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         cb.onActorUsePlayerPos();
     }
 
+    // --- ROTASI (TANPA SCALE) ---
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored(kText, "Rotasi / Arah Hadap  (Z: %.1f°)", state.draftActor.rot.z);
@@ -1473,8 +1584,8 @@ static void DrawModelIdOverlay(const RemoveState& state, float displayW, float d
     if (!draw) return;
 
     const ImU32 pillBg     = IM_COL32(16, 17, 22, 195);
-    const ImU32 borderBld  = IM_COL32(96, 98, 246, 220);
-    const ImU32 borderObj  = IM_COL32(45, 212, 191, 220);
+    const ImU32 borderBld  = IM_COL32(96, 98, 246, 220);  // Indigo: rumah/pohon/tembok/pagar
+    const ImU32 borderObj  = IM_COL32(45, 212, 191, 220); // Teal: objek/props
     const ImU32 textCol    = IM_COL32(246, 247, 250, 255);
 
     for (const ScreenIdLabel& lbl : state.screenLabels) {
@@ -1707,6 +1818,7 @@ void DrawRemoveObjectUi(RemoveState& state,
     const float blend = std::clamp(dt * 12.0f, 0.0f, 1.0f);
     state.slideProgress += (target - state.slideProgress) * blend;
 
+    // Tick touch-scroll cooldown & fade indicator; reset cleanly when tab/view changes.
     if (g_tscroll.blockClickFrames > 0 && !g_tscroll.isDragging) {
         --g_tscroll.blockClickFrames;
     }
@@ -1728,7 +1840,7 @@ void DrawRemoveObjectUi(RemoveState& state,
     if (state.uiMode == UiMode::Chip) {
         const float chipW = 30.0f * s;
         const float chipH = 58.0f * s;
-        const float chipX = displayW - chipW;
+        const float chipX = displayW - chipW; // flush against the right screen edge
         const float chipY = displayH * 0.56f;
         state.chipRect = { true, chipX - hitPad, chipY - hitPad, displayW, chipY + chipH + hitPad };
 
@@ -1748,6 +1860,7 @@ void DrawRemoveObjectUi(RemoveState& state,
             const bool hovered = ImGui::IsItemHovered();
             const bool active = ImGui::IsItemActive();
 
+            // Fully transparent background: render ONLY the crisp arrow chevron (<)
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const float cx = p0.x + chipW * 0.62f;
             const float cy = p0.y + chipH * 0.50f;
@@ -1756,8 +1869,10 @@ void DrawRemoveObjectUi(RemoveState& state,
             const float arrowAlpha = active ? 1.0f : (hovered ? 0.98f : 0.88f);
             const ImU32 shadowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(0.0f, 0.0f, 0.0f, 1.0f), arrowAlpha * 0.55f));
             const ImU32 arrowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), arrowAlpha));
+            // Subtle shadow stroke so the white arrow stays readable over bright skies/ground
             dl->AddLine(ImVec2(cx + aw * 0.5f + 1.0f, cy - ah + 1.0f), ImVec2(cx - aw * 0.5f + 1.0f, cy + 1.0f), shadowCol, 3.6f * s);
             dl->AddLine(ImVec2(cx - aw * 0.5f + 1.0f, cy + 1.0f), ImVec2(cx + aw * 0.5f + 1.0f, cy + ah + 1.0f), shadowCol, 3.6f * s);
+            // Main crisp chevron
             dl->AddLine(ImVec2(cx + aw * 0.5f, cy - ah), ImVec2(cx - aw * 0.5f, cy), arrowCol, 2.8f * s);
             dl->AddLine(ImVec2(cx - aw * 0.5f, cy), ImVec2(cx + aw * 0.5f, cy + ah), arrowCol, 2.8f * s);
 
