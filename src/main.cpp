@@ -24,7 +24,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.2, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.3, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -83,6 +83,7 @@ using GetColModelFn        = void* (*)(void*);
 using PedNewFn             = void* (*)(size_t);
 using PedCtorFn            = void (*)(void*, int, uint32_t);
 using PopAddPedFn          = void* (*)(int, uint32_t, const Vec3&, bool);
+using PopulationRemovePedFn = void (*)(void*);
 using SetPosnFn            = void (*)(void*, float, float, float);
 using SetHeadingFn         = void (*)(void*, float);
 using SetCharCreatedByFn   = void (*)(void*, uint8_t);
@@ -152,6 +153,7 @@ static GetPoolObjFn         g_getPed = nullptr;
 static PedNewFn             g_civPedNew = nullptr;
 static PedCtorFn            g_civPedCtor = nullptr;
 static PopAddPedFn          g_popAddPed = nullptr;
+static PopulationRemovePedFn g_populationRemovePed = nullptr;
 static SetPosnFn            g_setPosn = nullptr;
 static SetHeadingFn         g_setHeading = nullptr;
 static SetCharCreatedByFn   g_setCharCreatedBy = nullptr;
@@ -1116,7 +1118,9 @@ static void EnqueueActorCmd(const ActorCmd& cmd) {
 }
 
 static bool HasPedCreator() {
-    if (!g_worldAdd) return false;
+    // Actor preview must have the engine's canonical cleanup path. Do not enable
+    // spawning if a preview ped could not be safely removed when changing models.
+    if (!g_worldAdd || !g_populationRemovePed) return false;
     return (g_civPedNew != nullptr && g_civPedCtor != nullptr) || (g_popAddPed != nullptr);
 }
 
@@ -1409,11 +1413,15 @@ static void DespawnPedOnGameThread(void* ped,
         WriteLog("Skip stale ped despawn ptr=%p model=%d", ped, expectedModelId);
         return;
     }
-    if (g_worldRemove) g_worldRemove(ped);
-    auto** vtable = *reinterpret_cast<void***>(ped);
-    if (vtable && vtable[1]) {
-        reinterpret_cast<EntityDeleteFn>(vtable[1])(ped); // deleting destructor
+    if (!g_populationRemovePed) {
+        WriteLog("WARN: CPopulation::RemovePed is unavailable; refusing unsafe actor cleanup ptr=%p model=%d.", ped, expectedModelId);
+        return;
     }
+    // CPed's engine-owned removal routine performs the correct world unlink and
+    // deleting-destructor sequence. Do not call CWorld::Remove first and do not
+    // invoke a guessed vtable destructor slot (the previous path double-removed peds).
+    g_populationRemovePed(ped);
+    WriteLog("Removed actor through CPopulation::RemovePed ptr=%p model=%d.", ped, expectedModelId);
 }
 
 static void ProcessActorCommandsOnGameThread() {
@@ -3581,7 +3589,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.2 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.3 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -3639,6 +3647,7 @@ ON_MOD_LOAD() {
             g_civPedCtor    = reinterpret_cast<PedCtorFn>(aml->GetSym(gameLib, "_ZN12CCivilianPedC1E8ePedTypej"));
         }
         g_popAddPed         = reinterpret_cast<PopAddPedFn>(aml->GetSym(gameLib, "_ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb"));
+        g_populationRemovePed = reinterpret_cast<PopulationRemovePedFn>(aml->GetSym(gameLib, "_ZN11CPopulation9RemovePedEP4CPed"));
         g_setPosn           = reinterpret_cast<SetPosnFn>(aml->GetSym(gameLib, "_ZN10CPlaceable7SetPosnEfff"));
         g_setHeading        = reinterpret_cast<SetHeadingFn>(aml->GetSym(gameLib, "_ZN10CPlaceable10SetHeadingEf"));
         g_setCharCreatedBy  = reinterpret_cast<SetCharCreatedByFn>(aml->GetSym(gameLib, "_ZN4CPed16SetCharCreatedByEh"));
@@ -3653,12 +3662,13 @@ ON_MOD_LOAD() {
 
         g_state.hasPedCreate = HasPedCreator();
         g_state.hasAnimApi   = (g_getAnimBlock != nullptr && g_getAnim != nullptr && (g_addAnim != nullptr || g_blendAnim != nullptr));
-        WriteLog("ActorSymbols: pedPool=%p getPed=%p civNew=%p civCtor=%p popAdd=%p setPosn=%p setHdg=%p createdBy=%p bonePos=%p animBlk=%p animIdx=%p getAnim=%p addAnim=%p blendAnim=%p remAnim=%p",
+        WriteLog("ActorSymbols: pedPool=%p getPed=%p civNew=%p civCtor=%p popAdd=%p popRemove=%p setPosn=%p setHdg=%p createdBy=%p bonePos=%p animBlk=%p animIdx=%p getAnim=%p addAnim=%p blendAnim=%p remAnim=%p",
                  reinterpret_cast<void*>(g_pedPoolPtr),
                  reinterpret_cast<void*>(g_getPed),
                  reinterpret_cast<void*>(g_civPedNew),
                  reinterpret_cast<void*>(g_civPedCtor),
                  reinterpret_cast<void*>(g_popAddPed),
+                 reinterpret_cast<void*>(g_populationRemovePed),
                  reinterpret_cast<void*>(g_setPosn),
                  reinterpret_cast<void*>(g_setHeading),
                  reinterpret_cast<void*>(g_setCharCreatedBy),
