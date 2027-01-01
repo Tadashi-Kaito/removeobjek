@@ -22,6 +22,116 @@ static ImVec4 WithAlpha(const ImVec4& col, float alpha) {
     return ImVec4(col.x, col.y, col.z, std::clamp(alpha, 0.0f, 1.0f));
 }
 
+// --- Touch-drag scrolling (replaces scrollbars, blocks accidental button clicks & glitches) ---
+struct TouchScrollState {
+    ImGuiID activeId = 0;
+    ImGuiID inertiaId = 0;
+    float startY = 0.0f;
+    float lastY = 0.0f;
+    float velocityY = 0.0f;
+    float indicatorAlpha = 0.0f;
+    bool isDragging = false;
+    int blockClickFrames = 0;
+    int lastTab = -1;
+    int lastMapView = -1;
+};
+
+static TouchScrollState g_tscroll;
+
+static void ResetTouchScrollState() {
+    g_tscroll.activeId = 0;
+    g_tscroll.inertiaId = 0;
+    g_tscroll.velocityY = 0.0f;
+    g_tscroll.indicatorAlpha = 0.0f;
+    g_tscroll.isDragging = false;
+    g_tscroll.blockClickFrames = 0;
+}
+
+static bool ScrollClickAllowed() {
+    return !g_tscroll.isDragging && g_tscroll.blockClickFrames <= 0;
+}
+
+static void BeginTouchScrollChild(const char* id, const ImVec2& size, float s) {
+    ImGui::BeginChild(id, size, false,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    const ImGuiID wid = ImGui::GetID(id);
+    const ImVec2 wpos = ImGui::GetWindowPos();
+    const ImVec2 wsize = ImGui::GetWindowSize();
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool inside = (io.MousePos.x >= wpos.x && io.MousePos.x <= wpos.x + wsize.x &&
+                         io.MousePos.y >= wpos.y && io.MousePos.y <= wpos.y + wsize.y);
+    const float maxScroll = ImGui::GetScrollMaxY();
+
+    if (io.MouseClicked[0] && inside && maxScroll > 1.0f) {
+        g_tscroll.activeId = wid;
+        g_tscroll.inertiaId = wid;
+        g_tscroll.startY = io.MousePos.y;
+        g_tscroll.lastY = io.MousePos.y;
+        g_tscroll.velocityY = 0.0f;
+        g_tscroll.isDragging = false;
+    }
+
+    if (g_tscroll.activeId == wid) {
+        if (io.MouseDown[0]) {
+            const float dragDist = std::fabs(io.MousePos.y - g_tscroll.startY);
+            const float dy = io.MousePos.y - g_tscroll.lastY;
+            g_tscroll.lastY = io.MousePos.y;
+            if (!g_tscroll.isDragging && dragDist > 8.0f * s) {
+                g_tscroll.isDragging = true;
+                g_tscroll.blockClickFrames = 2;
+            }
+            if (g_tscroll.isDragging) {
+                g_tscroll.blockClickFrames = 2;
+                const float nextY = std::clamp(ImGui::GetScrollY() - dy, 0.0f, maxScroll);
+                ImGui::SetScrollY(nextY);
+                g_tscroll.velocityY = (-dy * 0.65f) + (g_tscroll.velocityY * 0.35f);
+                g_tscroll.indicatorAlpha = 0.85f;
+            }
+        } else {
+            if (g_tscroll.isDragging) {
+                g_tscroll.blockClickFrames = 2;
+            }
+            g_tscroll.activeId = 0;
+            g_tscroll.isDragging = false;
+        }
+    } else if (g_tscroll.inertiaId == wid && maxScroll > 1.0f) {
+        if (std::fabs(g_tscroll.velocityY) > 0.25f) {
+            const float nextY = std::clamp(ImGui::GetScrollY() + g_tscroll.velocityY, 0.0f, maxScroll);
+            ImGui::SetScrollY(nextY);
+            g_tscroll.velocityY *= 0.88f;
+            g_tscroll.indicatorAlpha = std::max(g_tscroll.indicatorAlpha, 0.65f);
+        } else {
+            g_tscroll.velocityY = 0.0f;
+        }
+    }
+
+    // Clamp scroll cleanly if content shrunk (prevents scroll glitch on view/filter change).
+    if (ImGui::GetScrollY() > maxScroll) {
+        ImGui::SetScrollY(maxScroll);
+    }
+}
+
+static void EndTouchScrollChild(float s) {
+    const float maxScroll = ImGui::GetScrollMaxY();
+    if (maxScroll > 1.0f && g_tscroll.indicatorAlpha > 0.02f) {
+        const ImVec2 wpos = ImGui::GetWindowPos();
+        const ImVec2 wsize = ImGui::GetWindowSize();
+        const float scrollY = ImGui::GetScrollY();
+        const float viewH = wsize.y;
+        const float totalH = viewH + maxScroll;
+        const float barH = std::max(18.0f * s, viewH * (viewH / totalH));
+        const float frac = std::clamp(scrollY / maxScroll, 0.0f, 1.0f);
+        const float barY = wpos.y + frac * (viewH - barH);
+        const float barX = wpos.x + wsize.x - 4.0f * s;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImU32 indCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(kText, g_tscroll.indicatorAlpha * 0.45f));
+        dl->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + 2.5f * s, barY + barH), indCol, 2.0f * s);
+    }
+    ImGui::EndChild();
+}
+
+
 static const MapProject* FindActiveMapConst(const RemoveState& state) {
     for (const MapProject& m : state.maps) {
         if (m.id == state.activeMapId) return &m;
@@ -252,6 +362,19 @@ static void DrawStepSelector(const char* id, float* cur, const float* opts, cons
     ImGui::PopID();
 }
 
+static bool DrawBtnPair(const char* id, const char* leftLbl, const char* rightLbl, float btnH, float halfW) {
+    bool changed = false;
+    ImGui::PushID(id);
+    char l[48], r[48];
+    std::snprintf(l, sizeof(l), "%s##l", leftLbl);
+    std::snprintf(r, sizeof(r), "%s##r", rightLbl);
+    if (ImGui::Button(l, ImVec2(halfW, btnH))) {
+        changed = true;
+    }
+    ImGui::PopID();
+    return changed;
+}
+
 static float WrapDeg180(float deg) {
     while (deg > 180.0f) deg -= 360.0f;
     while (deg < -180.0f) deg += 360.0f;
@@ -364,7 +487,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         ImGui::Separator();
         ImGui::TextColored(kMuted, "List Map (%zu)", state.maps.size());
 
-        ImGui::BeginChild("##maps_list_scroll", ImVec2(0, -28.0f * s), false);
+        BeginTouchScrollChild("##maps_list_scroll", ImVec2(0, -28.0f * s), s);
         if (state.maps.empty()) {
             ImGui::TextColored(kMuted, "Belum ada map. Tekan BUAT MAP.");
         } else {
@@ -375,20 +498,20 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
                 char rowLabel[128];
                 std::snprintf(rowLabel, sizeof(rowLabel), "%s  (%zu objek)##open_map",
                               m.name.c_str(), m.objects.size());
-                if (ImGui::Button(rowLabel, ImVec2(rowW, 38.0f * s)) && cb.onOpenMap) {
+                if (ImGui::Button(rowLabel, ImVec2(rowW, 38.0f * s)) && ScrollClickAllowed() && cb.onOpenMap) {
                     cb.onOpenMap(m.id);
                 }
                 ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.10f, 0.13f, 1.0f), btnAlpha));
                 ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-                if (ImGui::Button("Hapus##del_map", ImVec2(delW, 38.0f * s)) && cb.onDeleteMap) {
+                if (ImGui::Button("Hapus##del_map", ImVec2(delW, 38.0f * s)) && ScrollClickAllowed() && cb.onDeleteMap) {
                     cb.onDeleteMap(m.id);
                 }
                 ImGui::PopStyleColor(2);
                 ImGui::PopID();
             }
         }
-        ImGui::EndChild();
+        EndTouchScrollChild(s);
         ImGui::TextWrapped("%s", state.mapStatus.c_str());
         return;
     }
@@ -462,7 +585,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         ImGui::Separator();
         ImGui::TextColored(kMuted, "Objek di %s:", active->name.c_str());
 
-        ImGui::BeginChild("##map_objs_scroll", ImVec2(0, -28.0f * s), false);
+        BeginTouchScrollChild("##map_objs_scroll", ImVec2(0, -28.0f * s), s);
         if (active->objects.empty()) {
             ImGui::TextColored(kMuted, "Belum ada objek. Tekan OBJEK.");
         } else {
@@ -472,12 +595,12 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
                 const float editW = std::max(80.0f, ImGui::GetContentRegionAvail().x - delW - spacing);
                 char label[128];
                 std::snprintf(label, sizeof(label), "%d - %s##edit_obj", o.modelId, o.name.c_str());
-                if (ImGui::Button(label, ImVec2(editW, 34.0f * s)) && cb.onEditPlacedObject) {
+                if (ImGui::Button(label, ImVec2(editW, 34.0f * s)) && ScrollClickAllowed() && cb.onEditPlacedObject) {
                     cb.onEditPlacedObject(o.id);
                 }
                 ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-                if (ImGui::Button("Hapus##del_obj", ImVec2(delW, 34.0f * s)) && cb.onDeletePlacedObject) {
+                if (ImGui::Button("Hapus##del_obj", ImVec2(delW, 34.0f * s)) && ScrollClickAllowed() && cb.onDeletePlacedObject) {
                     cb.onDeletePlacedObject(o.id);
                 }
                 ImGui::PopStyleColor();
@@ -487,7 +610,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
                 ImGui::PopID();
             }
         }
-        ImGui::EndChild();
+        EndTouchScrollChild(s);
         ImGui::TextWrapped("%s", state.mapStatus.c_str());
         return;
     }
@@ -544,7 +667,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         DrawMapModelSearch(state, cb, s, btnAlpha);
         ImGui::Separator();
 
-        ImGui::BeginChild("##subcat_scroll", ImVec2(0, -68.0f * s), false);
+        BeginTouchScrollChild("##subcat_scroll", ImVec2(0, -68.0f * s), s);
         const size_t catCount = static_cast<size_t>(ObjectSubCategory::Count);
         for (size_t i = 0; i < catCount; ++i) {
             const auto cat = static_cast<ObjectSubCategory>(i);
@@ -560,12 +683,12 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
                                                 : ImVec4(0.145f, 0.158f, 0.210f, 1.0f),
                                             btnAlpha));
             ImGui::PushStyleColor(ImGuiCol_Text, n > 0 ? kText : kMuted);
-            if (ImGui::Button(btnLbl, ImVec2(-1.0f, 38.0f * s)) && cb.onSelectSubCategory) {
+            if (ImGui::Button(btnLbl, ImVec2(-1.0f, 38.0f * s)) && ScrollClickAllowed() && cb.onSelectSubCategory) {
                 cb.onSelectSubCategory(cat);
             }
             ImGui::PopStyleColor(2);
         }
-        ImGui::EndChild();
+        EndTouchScrollChild(s);
 
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.12f, 0.15f, 1.0f), btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
@@ -647,7 +770,11 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         ImGui::Separator();
 
         const float tfBtnH = 38.0f * s;
-        ImGui::BeginChild("##transform_scroll", ImVec2(0, -56.0f * s), false);
+        BeginTouchScrollChild("##transform_scroll", ImVec2(0, -56.0f * s), s);
+        const PlacedObject prevDraft = state.draftObj;
+        const float prevMoveStep = state.moveStep;
+        const float prevScaleStep = state.scaleStep;
+        const float prevRotStep = state.rotStep;
         bool changed = false;
 
         // --- POSISI & KECEPATAN GERAK (0.1 - 20.0, tombol saja tanpa slider) ---
@@ -823,10 +950,15 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             changed = true;
         }
 
-        if (changed && cb.onTransformChanged) {
+        if (!ScrollClickAllowed()) {
+            state.draftObj = prevDraft;
+            state.moveStep = prevMoveStep;
+            state.scaleStep = prevScaleStep;
+            state.rotStep = prevRotStep;
+        } else if (changed && cb.onTransformChanged) {
             cb.onTransformChanged();
         }
-        ImGui::EndChild();
+        EndTouchScrollChild(s);
 
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
@@ -957,7 +1089,7 @@ static void DrawListTab(RemoveState& state, const RemoveUiCallbacks& cb, float s
     ImGui::Separator();
     ImGui::TextColored(kMuted, "Rule Tersimpan (%zu)", state.rules.size());
 
-    ImGui::BeginChild("##rules_scroll", ImVec2(0, 0), false);
+    BeginTouchScrollChild("##rules_scroll", ImVec2(0, 0), s);
     if (state.rules.empty()) {
         ImGui::TextColored(kMuted, "Belum ada objek yang dihapus.");
     } else {
@@ -969,12 +1101,12 @@ static void DrawListTab(RemoveState& state, const RemoveUiCallbacks& cb, float s
             char title[128];
             std::snprintf(title, sizeof(title), "ID %d (%.0fm) %s",
                           r.modelId, r.radius, r.label.c_str());
-            if (ImGui::Checkbox(title, &en) && cb.onToggleRule) {
+            if (ImGui::Checkbox(title, &en) && ScrollClickAllowed() && cb.onToggleRule) {
                 cb.onToggleRule(r.id, en);
             }
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-            if (ImGui::Button("Hapus", ImVec2(64.0f * s, 26.0f * s)) && cb.onDeleteRule) {
+            if (ImGui::Button("Hapus", ImVec2(64.0f * s, 26.0f * s)) && ScrollClickAllowed() && cb.onDeleteRule) {
                 cb.onDeleteRule(r.id);
             }
             ImGui::PopStyleColor();
@@ -984,7 +1116,7 @@ static void DrawListTab(RemoveState& state, const RemoveUiCallbacks& cb, float s
             ImGui::PopID();
         }
     }
-    ImGui::EndChild();
+    EndTouchScrollChild(s);
 }
 
 static void DrawSettingsTab(RemoveState& state, float s) {
@@ -1041,7 +1173,7 @@ void ApplyRemoveTheme(float scale, float opacity) {
     st.FramePadding = ImVec2(8.0f * s, 6.0f * s);
     st.ItemSpacing = ImVec2(6.0f * s, 6.0f * s);
     st.GrabMinSize = 14.0f * s;
-    st.ScrollbarSize = 14.0f * s;
+    st.ScrollbarSize = 0.0f;
 
     const ImVec4 bg        = WithAlpha(ImVec4(0.063f, 0.067f, 0.086f, 1.0f), a);
     const ImVec4 card      = WithAlpha(ImVec4(0.094f, 0.102f, 0.129f, 1.0f), std::clamp(a + 0.08f, 0.30f, 0.96f));
@@ -1087,7 +1219,22 @@ void DrawRemoveObjectUi(RemoveState& state,
     const float blend = std::clamp(dt * 12.0f, 0.0f, 1.0f);
     state.slideProgress += (target - state.slideProgress) * blend;
 
-    const float hitPad = 6.0f * s;
+    // Tick touch-scroll cooldown & fade indicator; reset cleanly when tab/view changes.
+    if (g_tscroll.blockClickFrames > 0 && !g_tscroll.isDragging) {
+        --g_tscroll.blockClickFrames;
+    }
+    if (!g_tscroll.isDragging && std::fabs(g_tscroll.velocityY) <= 0.25f) {
+        g_tscroll.indicatorAlpha = std::max(0.0f, g_tscroll.indicatorAlpha - dt * 2.2f);
+    }
+    const int curTab = static_cast<int>(state.tab);
+    const int curMapView = static_cast<int>(state.mapView);
+    if (curTab != g_tscroll.lastTab || curMapView != g_tscroll.lastMapView) {
+        ResetTouchScrollState();
+        g_tscroll.lastTab = curTab;
+        g_tscroll.lastMapView = curMapView;
+    }
+
+    const float hitPad = 12.0f * s;
 
     if (state.uiMode == UiMode::Chip) {
         const float chipW = 30.0f * s;
@@ -1147,7 +1294,8 @@ void DrawRemoveObjectUi(RemoveState& state,
         ImGui::SetNextWindowSize(ImVec2(panelW, panelH), ImGuiCond_Always);
         const ImGuiWindowFlags flags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
         if (ImGui::Begin("##DamzRmPanel", nullptr, flags)) {
             ImGui::Text("DAMZ MAPPING");
