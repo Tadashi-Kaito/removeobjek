@@ -38,8 +38,6 @@ struct HeldPropEntry {
 // ============================================================
 inline constexpr PedCatalogEntry kMalePeds[] = {
     { 7,   "Pria Kasual 1 (Male01)",       "Kasual" },
-    { 1,   "Pria Kebenaran (Truth)",       "Kasual" },
-    { 2,   "Pria Maccer",                  "Kasual" },
     { 14,  "Pria Topi Koboi",              "Kasual" },
     { 15,  "Pria Jaket Hitam",             "Kasual" },
     { 17,  "Pria Jas Hitam",               "Bisnis" },
