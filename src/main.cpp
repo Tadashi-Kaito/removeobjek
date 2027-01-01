@@ -2,6 +2,7 @@
 #include "remove_storage.h"
 #include "remove_ui.h"
 #include "samp_catalog.h"
+#include "actor_catalog.h"
 
 #include <algorithm>
 #include <android/log.h>
