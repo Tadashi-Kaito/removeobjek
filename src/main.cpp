@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.0, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.1, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -112,7 +112,9 @@ static ObjectNewFn          g_objectNew = nullptr;
 static ObjectCtor2Fn        g_objectCtor2 = nullptr;
 static EntityUpdateFn       g_updateRwMatrix = nullptr;
 static EntityUpdateFn       g_updateRwFrame = nullptr;
+static EntityUpdateFn       g_allocateMatrix = nullptr;
 static void**               g_modelInfoPtrs = nullptr;
+static uint32_t             g_transformLogCount = 0;
 
 // Spawned mapping entities (game thread only)
 static void* g_previewEntity = nullptr;
@@ -129,6 +131,7 @@ enum class MapCmdType {
     CancelEditPlaced,
     DespawnPlaced,
     DespawnMap,
+    SpawnMap,
     SpawnAllSavedMaps
 };
 
@@ -144,7 +147,15 @@ static std::vector<MapCmd> g_mapCmdQueue;
 
 static void EnqueueMapCmd(const MapCmd& cmd) {
     std::lock_guard<std::mutex> lock(g_mapCmdMutex);
-    if (g_mapCmdQueue.size() < 64) {
+    if (cmd.type == MapCmdType::ApplyPreviewTransform || cmd.type == MapCmdType::ApplyEditTransform) {
+        for (MapCmd& existing : g_mapCmdQueue) {
+            if (existing.type == cmd.type && existing.objId == cmd.objId) {
+                existing.data = cmd.data;
+                return;
+            }
+        }
+    }
+    if (g_mapCmdQueue.size() < 128) {
         g_mapCmdQueue.push_back(cmd);
     }
 }
@@ -227,7 +238,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.6.0 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.6.1 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -290,10 +301,14 @@ static bool IsModelLoadedInGameInfo(int32_t modelId) {
     return g_modelInfoPtrs[modelId] != nullptr;
 }
 
-static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const Vec3& rotDeg, float scale) {
+static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const Vec3& rotDeg, float scale, bool inWorld = true) {
     if (!ent) return;
     const auto base = reinterpret_cast<uintptr_t>(ent);
     if (base < 0x10000) return;
+
+    if (inWorld && g_worldRemove) {
+        g_worldRemove(ent);
+    }
 
     const float sc = std::clamp(scale, 0.05f, 10.0f);
     const float rx = rotDeg.x * 0.0174532925f;
@@ -316,21 +331,39 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     m[2][1] = (cy * sx) * sc;
     m[2][2] = (cy * cx) * sc;
 
-    // Simple position fallback
+    // Simple position + heading (CSimpleTransform: pos@+0x08, heading@+0x14)
     *reinterpret_cast<Vec3*>(base + 0x08) = pos;
+    *reinterpret_cast<float*>(base + 0x14) = rz;
 
-    // CPlaceable::m_matrix (CMatrix: right@+0x00, pad@+0x0C, up@+0x10, pad@+0x1C, at@+0x20, pad@+0x2C, pos@+0x30)
+    // Ensure CPlaceable::m_matrix is allocated so full 3D rotation & scale work
     void* matPtr = *reinterpret_cast<void**>(base + 0x18);
+    if ((!matPtr || reinterpret_cast<uintptr_t>(matPtr) <= 0x10000) && g_allocateMatrix) {
+        g_allocateMatrix(ent);
+        matPtr = *reinterpret_cast<void**>(base + 0x18);
+    }
+
     if (matPtr && reinterpret_cast<uintptr_t>(matPtr) > 0x10000) {
         auto* f = reinterpret_cast<float*>(matPtr);
-        f[0]  = m[0][0]; f[1]  = m[1][0]; f[2]  = m[2][0];
-        f[4]  = m[0][1]; f[5]  = m[1][1]; f[6]  = m[2][1];
-        f[8]  = m[0][2]; f[9]  = m[1][2]; f[10] = m[2][2];
-        f[12] = pos.x;   f[13] = pos.y;   f[14] = pos.z;
+        f[0]  = m[0][0]; f[1]  = m[1][0]; f[2]  = m[2][0]; f[3]  = 0.0f;
+        f[4]  = m[0][1]; f[5]  = m[1][1]; f[6]  = m[2][1]; f[7]  = 0.0f;
+        f[8]  = m[0][2]; f[9]  = m[1][2]; f[10] = m[2][2]; f[11] = 0.0f;
+        f[12] = pos.x;   f[13] = pos.y;   f[14] = pos.z;   f[15] = 0.0f;
     }
 
     if (g_updateRwMatrix) g_updateRwMatrix(ent);
     if (g_updateRwFrame) g_updateRwFrame(ent);
+
+    if (inWorld && g_worldAdd) {
+        g_worldAdd(ent);
+    }
+
+    if (g_transformLogCount < 8 || (!matPtr && g_transformLogCount < 20)) {
+        ++g_transformLogCount;
+        void* rwObj = *reinterpret_cast<void**>(base + 0x20);
+        WriteLog("Transform #%u ent=%p inWorld=%d mat=%p rw=%p pos=(%.2f,%.2f,%.2f) rot=(%.1f,%.1f,%.1f) sc=%.2f",
+                 g_transformLogCount, ent, inWorld ? 1 : 0, matPtr, rwObj,
+                 pos.x, pos.y, pos.z, rotDeg.x, rotDeg.y, rotDeg.z, sc);
+    }
 }
 
 static void DespawnEntityOnGameThread(void* ent) {
@@ -414,7 +447,7 @@ static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outSt
     }
 
     const bool hasRw = (rwObject && *rwObject != nullptr);
-    ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale);
+    ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale, false);
     g_worldAdd(ent);
 
     WriteLog("Spawned SA-MP ID %d (%s) at (%.2f, %.2f, %.2f), entity=%p rw=%p.",
@@ -492,6 +525,32 @@ static void ProcessMapCommandsOnGameThread() {
             }
             case MapCmdType::DespawnMap: {
                 // Handled per object ID before map removal in callback
+                break;
+            }
+            case MapCmdType::SpawnMap: {
+                std::vector<PlacedObject> mapObjs;
+                {
+                    std::lock_guard<std::mutex> slock(g_stateMutex);
+                    for (const MapProject& m : g_state.maps) {
+                        if (m.id == cmd.mapId) {
+                            mapObjs = m.objects;
+                            break;
+                        }
+                    }
+                }
+                size_t okCount = 0;
+                for (const PlacedObject& o : mapObjs) {
+                    if (g_spawnedMapObjs.count(o.id)) continue;
+                    void* ent = SpawnObjectOnGameThread(o, status);
+                    if (ent) {
+                        g_spawnedMapObjs[o.id] = ent;
+                        ++okCount;
+                    }
+                }
+                if (okCount > 0) {
+                    WriteLog("SpawnMap #%llu spawned %zu object(s).",
+                             static_cast<unsigned long long>(cmd.mapId), okCount);
+                }
                 break;
             }
             case MapCmdType::SpawnAllSavedMaps: {
@@ -1199,7 +1258,44 @@ static void SetupCallbacks() {
     g_callbacks.onOpenMap = [](uint64_t mapId) {
         g_state.activeMapId = mapId;
         g_state.mapView = MapView::ActiveMap;
+        EnqueueMapCmd({ MapCmdType::SpawnMap, 0, mapId, {} });
         g_state.mapStatus = "Map dibuka.";
+    };
+
+    g_callbacks.onSaveActiveMap = [findActiveMapMut]() {
+        MapProject* active = findActiveMapMut();
+        if (!active) {
+            g_state.mapStatus = "Tidak ada map aktif untuk disimpan.";
+            return;
+        }
+        std::string err1, err2;
+        const bool ok1 = SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, &err1);
+        const bool ok2 = SaveMapFileAtomic(g_state.dataRoot, *active, g_state.rules, &err2);
+        if (ok1 && ok2) {
+            g_state.mapStatus = "Tersimpan: " + SanitizeMapFileName(active->name) + ".json (" +
+                                std::to_string(active->objects.size()) + " objek).";
+            WriteLog("Saved active map '%s' (%zu objects).", active->name.c_str(), active->objects.size());
+        } else {
+            g_state.mapStatus = "Gagal simpan: " + (ok1 ? err2 : err1);
+            WriteLog("WARN: SaveActiveMap failed: %s / %s", err1.c_str(), err2.c_str());
+        }
+    };
+
+    g_callbacks.onUnloadActiveMap = [findActiveMapMut]() {
+        MapProject* active = findActiveMapMut();
+        if (active) {
+            for (const PlacedObject& o : active->objects) {
+                EnqueueMapCmd({ MapCmdType::DespawnPlaced, o.id, active->id, {} });
+            }
+            WriteLog("Unloaded active map '%s' (%zu objects) and returned to list.",
+                     active->name.c_str(), active->objects.size());
+        }
+        EnqueueMapCmd({ MapCmdType::DespawnPreview, 0, 0, {} });
+        g_state.editingExistingObj = false;
+        g_state.hasPreviewAnchor = false;
+        g_state.activeMapId = 0;
+        g_state.mapView = MapView::Home;
+        g_state.mapStatus = "Map dilepas dari world. Kembali ke daftar map.";
     };
 
     g_callbacks.onDeleteMap = [](uint64_t mapId) {
@@ -1794,7 +1890,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.6.0 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.6.1 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -1831,6 +1927,7 @@ ON_MOD_LOAD() {
         }
         g_updateRwMatrix     = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity14UpdateRwMatrixEv"));
         g_updateRwFrame      = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity13UpdateRwFrameEv"));
+        g_allocateMatrix     = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN10CPlaceable14AllocateMatrixEv"));
         g_modelInfoPtrs      = reinterpret_cast<void**>(aml->GetSym(gameLib, "_ZN10CModelInfo16ms_modelInfoPtrsE"));
 
         g_state.hasObjectCreate  = HasObjectCreator();
@@ -1849,7 +1946,7 @@ ON_MOD_LOAD() {
                  reinterpret_cast<void*>(g_calcScreenCoors4),
                  const_cast<const uint8_t*>(g_userPause),
                  const_cast<const uint8_t*>(g_codePause));
-        WriteLog("SpawnSymbols: create1=%p create2=%p opNew=%p ctor2=%p reqModel=%p loadReq=%p modelInfo=%p updMat=%p updFrame=%p",
+        WriteLog("SpawnSymbols: create1=%p create2=%p opNew=%p ctor2=%p reqModel=%p loadReq=%p modelInfo=%p updMat=%p updFrame=%p allocMat=%p",
                  reinterpret_cast<void*>(g_objectCreate1),
                  reinterpret_cast<void*>(g_objectCreate2),
                  reinterpret_cast<void*>(g_objectNew),
@@ -1858,7 +1955,8 @@ ON_MOD_LOAD() {
                  reinterpret_cast<void*>(g_loadRequested),
                  reinterpret_cast<void*>(g_modelInfoPtrs),
                  reinterpret_cast<void*>(g_updateRwMatrix),
-                 reinterpret_cast<void*>(g_updateRwFrame));
+                 reinterpret_cast<void*>(g_updateRwFrame),
+                 reinterpret_cast<void*>(g_allocateMatrix));
 
         const uintptr_t procAddr = aml->GetSym(gameLib, "_ZN5CGame7ProcessEv");
         if (procAddr) {
