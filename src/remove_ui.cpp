@@ -814,26 +814,56 @@ void DrawRemoveObjectUi(RemoveState& state,
     const float hitPad = 6.0f * s;
 
     if (state.uiMode == UiMode::Chip) {
-        const float chipW = 108.0f * s;
-        const float chipH = 48.0f * s;
-        const float chipX = displayW - chipW - 10.0f;
+        const float chipW = 30.0f * s;
+        const float chipH = 58.0f * s;
+        const float chipX = displayW - chipW; // flush against the right screen edge
         const float chipY = displayH * 0.56f;
-        state.chipRect = { true, chipX - hitPad, chipY - hitPad, chipX + chipW + hitPad, chipY + chipH + hitPad };
+        state.chipRect = { true, chipX - hitPad, chipY - hitPad, displayW, chipY + chipH + hitPad };
 
         ImGui::SetNextWindowPos(ImVec2(chipX, chipY), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(chipW, chipH), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         const ImGuiWindowFlags flags =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-            ImGuiWindowFlags_NoScrollbar;
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground;
         if (ImGui::Begin("##DamzRmChip", nullptr, flags)) {
-            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.68f, 0.18f, 0.22f, 1.0f), std::clamp(state.uiOpacity + 0.15f, 0.55f, 0.96f)));
-            if (ImGui::Button("MAP/DEL##open_panel", ImVec2(-1.0f, -1.0f))) {
+            const ImVec2 p0(chipX, chipY);
+            const ImVec2 p1(chipX + chipW, chipY + chipH);
+            const bool pressed = ImGui::InvisibleButton("##open_panel", ImVec2(chipW, chipH));
+            const bool hovered = ImGui::IsItemHovered();
+            const bool active = ImGui::IsItemActive();
+
+            const float bgAlpha = std::clamp(state.uiOpacity + (active ? 0.25f : (hovered ? 0.16f : 0.05f)), 0.48f, 0.96f);
+            const ImVec4 tabCol = WithAlpha(ImVec4(0.68f, 0.18f, 0.22f, 1.0f), bgAlpha);
+            const ImVec4 borderCol = WithAlpha(ImVec4(0.95f, 0.95f, 0.98f, 1.0f), bgAlpha * 0.45f);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const float rad = 10.0f * s;
+#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 18200
+            const ImDrawFlags roundLeft = ImDrawFlags_RoundCornersLeft;
+#else
+            const int roundLeft = 0;
+#endif
+            dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(tabCol), rad, roundLeft);
+            dl->AddRect(p0, p1, ImGui::ColorConvertFloat4ToU32(borderCol), rad, roundLeft, 1.2f);
+
+            // Crisp left-pointing chevron arrow (<)
+            const float cx = p0.x + chipW * 0.52f;
+            const float cy = p0.y + chipH * 0.50f;
+            const float aw = 6.0f * s;
+            const float ah = 9.0f * s;
+            const ImU32 arrowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.95f));
+            dl->AddLine(ImVec2(cx + aw * 0.5f, cy - ah), ImVec2(cx - aw * 0.5f, cy), arrowCol, 2.6f * s);
+            dl->AddLine(ImVec2(cx - aw * 0.5f, cy), ImVec2(cx + aw * 0.5f, cy + ah), arrowCol, 2.6f * s);
+
+            if (pressed) {
                 state.uiMode = UiMode::Panel;
             }
-            ImGui::PopStyleColor();
         }
         ImGui::End();
+        ImGui::PopStyleVar(3);
     }
 
     if (state.slideProgress > 0.02f) {

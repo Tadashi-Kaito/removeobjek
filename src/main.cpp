@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.8, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.9, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -227,7 +227,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.5.8 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.5.9 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -1118,15 +1118,20 @@ static void SetupCallbacks() {
         g_state.lastStatus = "Semua rule dihapus.";
     };
 
-    // --- Mapping Object Spawn Callbacks (v0.5.3: live GTA SA + SA-MP catalog) ---
-    auto makePreviewObj = [](size_t idx) -> PlacedObject {
+    // --- Mapping Object Spawn Callbacks (v0.5.9: wider spawn distance & fixed preview anchor) ---
+    constexpr float kSpawnAheadDist = 6.5f;
+    auto makePreviewObj = [kSpawnAheadDist](size_t idx) -> PlacedObject {
         PlacedObject po;
         po.id = 0;
-        po.pos = {
-            g_playerX.load(std::memory_order_relaxed),
-            g_playerY.load(std::memory_order_relaxed) + 2.8f,
-            g_playerZ.load(std::memory_order_relaxed)
-        };
+        if (!g_state.hasPreviewAnchor) {
+            g_state.previewAnchorPos = {
+                g_playerX.load(std::memory_order_relaxed),
+                g_playerY.load(std::memory_order_relaxed) + kSpawnAheadDist,
+                g_playerZ.load(std::memory_order_relaxed)
+            };
+            g_state.hasPreviewAnchor = true;
+        }
+        po.pos = g_state.previewAnchorPos;
         po.rot = { 0.0f, 0.0f, 0.0f };
         po.scale = 1.0f;
 
@@ -1239,7 +1244,7 @@ static void SetupCallbacks() {
         g_state.mapStatus = "Pilih kategori objek SAMP.";
     };
 
-    g_callbacks.onSelectSubCategory = [makePreviewObj](ObjectSubCategory cat) {
+    g_callbacks.onSelectSubCategory = [makePreviewObj, kSpawnAheadDist](ObjectSubCategory cat) {
         g_state.subCategory = cat;
         g_state.previewIndex = 0;
         g_state.editingExistingObj = false;
@@ -1277,6 +1282,13 @@ static void SetupCallbacks() {
             }
         }
 
+        // Lock spawn position once when entering preview mode so moving the player doesn't drag the object
+        g_state.previewAnchorPos = {
+            g_playerX.load(std::memory_order_relaxed),
+            g_playerY.load(std::memory_order_relaxed) + kSpawnAheadDist,
+            g_playerZ.load(std::memory_order_relaxed)
+        };
+        g_state.hasPreviewAnchor = true;
         g_state.draftObj = makePreviewObj(g_state.previewIndex);
         g_state.mapView = MapView::Preview;
         g_state.mapStatus = "Preview: " + g_state.draftObj.name;
@@ -1305,6 +1317,7 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onPreviewCancel = []() {
+        g_state.hasPreviewAnchor = false;
         EnqueueMapCmd({ MapCmdType::DespawnPreview, 0, g_state.activeMapId, {} });
         g_state.mapView = MapView::SubCategories;
         g_state.mapStatus = "Kembali ke daftar kategori.";
@@ -1324,12 +1337,14 @@ static void SetupCallbacks() {
         }
     };
 
-    g_callbacks.onUsePlayerPosForObject = []() {
+    g_callbacks.onUsePlayerPosForObject = [kSpawnAheadDist]() {
         g_state.draftObj.pos = {
             g_playerX.load(std::memory_order_relaxed),
-            g_playerY.load(std::memory_order_relaxed) + 2.8f,
+            g_playerY.load(std::memory_order_relaxed) + kSpawnAheadDist,
             g_playerZ.load(std::memory_order_relaxed)
         };
+        g_state.previewAnchorPos = g_state.draftObj.pos;
+        g_state.hasPreviewAnchor = true;
         if (g_state.editingExistingObj) {
             EnqueueMapCmd({ MapCmdType::ApplyEditTransform, g_state.draftObj.id, g_state.activeMapId, g_state.draftObj });
         } else {
@@ -1361,6 +1376,7 @@ static void SetupCallbacks() {
             g_state.mapStatus = "Tersimpan ke " + active->name + " (" + std::to_string(active->objects.size()) + " objek).";
         }
         g_state.editingExistingObj = false;
+        g_state.hasPreviewAnchor = false;
         SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         SaveMapFileAtomic(g_state.dataRoot, *active, g_state.rules, nullptr);
         g_state.mapView = MapView::ActiveMap;
@@ -1373,6 +1389,7 @@ static void SetupCallbacks() {
         } else {
             EnqueueMapCmd({ MapCmdType::DespawnPreview, 0, g_state.activeMapId, {} });
         }
+        g_state.hasPreviewAnchor = false;
         g_state.mapView = MapView::Categories;
         g_state.mapStatus = "Dibatalkan, kembali ke kategori.";
     };
@@ -1689,7 +1706,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.8 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.9 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);

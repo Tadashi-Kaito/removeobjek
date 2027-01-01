@@ -139,7 +139,7 @@ struct RemoveState {
     float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Mapping state (v0.5.8: accurate complete sub-categories (no Lainnya))
+    // Mapping state (v0.5.9: fixed preview anchor, wider spawn distance, edge arrow chip)
     MapView mapView = MapView::Home;
     char newMapNameBuf[40] = {};
     std::vector<MapProject> maps;
@@ -157,6 +157,8 @@ struct RemoveState {
     bool catalogsScanned = false;
     size_t previewIndex = 0;
     bool editingExistingObj = false;
+    bool hasPreviewAnchor = false;
+    Vec3 previewAnchorPos {};
     PlacedObject draftObj {};
     PlacedObject originalEditObj {};
     std::string mapStatus = "Siap membuat map.";
