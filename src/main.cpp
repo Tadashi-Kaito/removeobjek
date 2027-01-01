@@ -447,7 +447,7 @@ static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outSt
     }
 
     const bool hasRw = (rwObject && *rwObject != nullptr);
-    ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale, false);
+    ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale3, false);
     g_worldAdd(ent);
 
     WriteLog("Spawned SA-MP ID %d (%s) at (%.2f, %.2f, %.2f), entity=%p rw=%p.",
@@ -497,7 +497,7 @@ static void ProcessMapCommandsOnGameThread() {
             }
             case MapCmdType::CommitPreviewToId: {
                 if (g_previewEntity) {
-                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scale);
+                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scale3);
                     g_spawnedMapObjs[cmd.objId] = g_previewEntity;
                     g_previewEntity = nullptr;
                 } else {
