@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.1, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.2, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -238,7 +238,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.6.1 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.6.2 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -301,7 +301,7 @@ static bool IsModelLoadedInGameInfo(int32_t modelId) {
     return g_modelInfoPtrs[modelId] != nullptr;
 }
 
-static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const Vec3& rotDeg, float scale, bool inWorld = true) {
+static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const Vec3& rotDeg, const Vec3& scaleVec, bool inWorld = true) {
     if (!ent) return;
     const auto base = reinterpret_cast<uintptr_t>(ent);
     if (base < 0x10000) return;
@@ -310,7 +310,9 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
         g_worldRemove(ent);
     }
 
-    const float sc = std::clamp(scale, 0.05f, 10.0f);
+    const float scX = std::clamp(scaleVec.x, 0.05f, 20.0f); // Lebar
+    const float scY = std::clamp(scaleVec.y, 0.05f, 20.0f); // Panjang
+    const float scZ = std::clamp(scaleVec.z, 0.05f, 20.0f); // Tinggi
     const float rx = rotDeg.x * 0.0174532925f;
     const float ry = rotDeg.y * 0.0174532925f;
     const float rz = rotDeg.z * 0.0174532925f;
@@ -319,17 +321,17 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     const float cy = std::cos(ry), sy = std::sin(ry);
     const float cz = std::cos(rz), sz = std::sin(rz);
 
-    // Rotation matrix Rz * Ry * Rx scaled uniformly
+    // Rotation matrix Rz * Ry * Rx with per-axis scale (X=Lebar, Y=Panjang, Z=Tinggi)
     float m[3][3];
-    m[0][0] = (cz * cy) * sc;
-    m[0][1] = (cz * sy * sx - sz * cx) * sc;
-    m[0][2] = (cz * sy * cx + sz * sx) * sc;
-    m[1][0] = (sz * cy) * sc;
-    m[1][1] = (sz * sy * sx + cz * cx) * sc;
-    m[1][2] = (sz * sy * cx - cz * sx) * sc;
-    m[2][0] = (-sy) * sc;
-    m[2][1] = (cy * sx) * sc;
-    m[2][2] = (cy * cx) * sc;
+    m[0][0] = (cz * cy) * scX;
+    m[0][1] = (cz * sy * sx - sz * cx) * scY;
+    m[0][2] = (cz * sy * cx + sz * sx) * scZ;
+    m[1][0] = (sz * cy) * scX;
+    m[1][1] = (sz * sy * sx + cz * cx) * scY;
+    m[1][2] = (sz * sy * cx - cz * sx) * scZ;
+    m[2][0] = (-sy) * scX;
+    m[2][1] = (cy * sx) * scY;
+    m[2][2] = (cy * cx) * scZ;
 
     // Simple position + heading (CSimpleTransform: pos@+0x08, heading@+0x14)
     *reinterpret_cast<Vec3*>(base + 0x08) = pos;
@@ -360,9 +362,9 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     if (g_transformLogCount < 8 || (!matPtr && g_transformLogCount < 20)) {
         ++g_transformLogCount;
         void* rwObj = *reinterpret_cast<void**>(base + 0x20);
-        WriteLog("Transform #%u ent=%p inWorld=%d mat=%p rw=%p pos=(%.2f,%.2f,%.2f) rot=(%.1f,%.1f,%.1f) sc=%.2f",
+        WriteLog("Transform #%u ent=%p inWorld=%d mat=%p rw=%p pos=(%.2f,%.2f,%.2f) rot=(%.1f,%.1f,%.1f) sc=(%.2f,%.2f,%.2f)",
                  g_transformLogCount, ent, inWorld ? 1 : 0, matPtr, rwObj,
-                 pos.x, pos.y, pos.z, rotDeg.x, rotDeg.y, rotDeg.z, sc);
+                 pos.x, pos.y, pos.z, rotDeg.x, rotDeg.y, rotDeg.z, scX, scY, scZ);
     }
 }
 
@@ -447,7 +449,7 @@ static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outSt
     }
 
     const bool hasRw = (rwObject && *rwObject != nullptr);
-    ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale, false);
+    ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scaleVec, false);
     g_worldAdd(ent);
 
     WriteLog("Spawned SA-MP ID %d (%s) at (%.2f, %.2f, %.2f), entity=%p rw=%p.",
@@ -491,13 +493,13 @@ static void ProcessMapCommandsOnGameThread() {
             }
             case MapCmdType::ApplyPreviewTransform: {
                 if (g_previewEntity) {
-                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scale);
+                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
                 }
                 break;
             }
             case MapCmdType::CommitPreviewToId: {
                 if (g_previewEntity) {
-                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scale);
+                    ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
                     g_spawnedMapObjs[cmd.objId] = g_previewEntity;
                     g_previewEntity = nullptr;
                 } else {
@@ -511,7 +513,7 @@ static void ProcessMapCommandsOnGameThread() {
             case MapCmdType::CancelEditPlaced: {
                 auto it = g_spawnedMapObjs.find(cmd.objId);
                 if (it != g_spawnedMapObjs.end() && it->second) {
-                    ApplyEntityTransformOnGameThread(it->second, cmd.data.pos, cmd.data.rot, cmd.data.scale);
+                    ApplyEntityTransformOnGameThread(it->second, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
                 }
                 break;
             }
@@ -1510,7 +1512,7 @@ static void SetupCallbacks() {
     g_callbacks.onPreviewPick = []() {
         g_state.editingExistingObj = false;
         g_state.mapView = MapView::Transform;
-        g_state.mapStatus = "Atur posisi, scale, dan rotasi lalu tekan SIMPAN.";
+        g_state.mapStatus = "Atur posisi, ukuran, dan rotasi lalu tekan SIMPAN.";
     };
 
     g_callbacks.onTransformChanged = []() {
@@ -1890,7 +1892,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.6.1 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.6.2 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
