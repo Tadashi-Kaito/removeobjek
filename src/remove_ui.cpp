@@ -683,7 +683,6 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         if (ImGui::Combo("Langkah Ukuran##size_step", &sizeIdx, sizeSteps, 5)) {
             state.draftObj.sizeStep = sizeVals[sizeIdx]; changed = true;
         }
-        const float oldSx=state.draftObj.scale3.x, oldSy=state.draftObj.scale3.y, oldSz=state.draftObj.scale3.z;
         auto sizeButton = [&](const char* label, const char* id, float& v, float sign) {
             ImGui::PushID(id);
             if (ImGui::Button(label, ImVec2(moveW, 34.0f*s))) {
@@ -697,11 +696,17 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         sizeButton("Panjang (+P)", "sy+", state.draftObj.scale3.y, 1);
         sizeButton("Pendek (-T)", "sz-", state.draftObj.scale3.z, -1); ImGui::SameLine();
         sizeButton("Tinggi (+T)", "sz+", state.draftObj.scale3.z, 1);
-        sizeButton("Semua -", "sall-", state.draftObj.scale3.x, -1); ImGui::SameLine();
-        sizeButton("Semua +", "sall+", state.draftObj.scale3.x, 1);
-        if (state.draftObj.scale3.x != oldSx) {
-            if (state.draftObj.scale3.y == oldSy) state.draftObj.scale3.y=state.draftObj.scale3.x;
-            if (state.draftObj.scale3.z == oldSz) state.draftObj.scale3.z=state.draftObj.scale3.x;
+        if (ImGui::Button("Semua -##sall_minus", ImVec2(moveW, 34.0f*s))) {
+            state.draftObj.scale3.x = std::clamp(state.draftObj.scale3.x-state.draftObj.sizeStep, 0.05f, 10.0f);
+            state.draftObj.scale3.y = std::clamp(state.draftObj.scale3.y-state.draftObj.sizeStep, 0.05f, 10.0f);
+            state.draftObj.scale3.z = std::clamp(state.draftObj.scale3.z-state.draftObj.sizeStep, 0.05f, 10.0f);
+            changed=true;
+        } ImGui::SameLine();
+        if (ImGui::Button("Semua +##sall_plus", ImVec2(moveW, 34.0f*s))) {
+            state.draftObj.scale3.x = std::clamp(state.draftObj.scale3.x+state.draftObj.sizeStep, 0.05f, 10.0f);
+            state.draftObj.scale3.y = std::clamp(state.draftObj.scale3.y+state.draftObj.sizeStep, 0.05f, 10.0f);
+            state.draftObj.scale3.z = std::clamp(state.draftObj.scale3.z+state.draftObj.sizeStep, 0.05f, 10.0f);
+            changed=true;
         }
         ImGui::SameLine();
         if (ImGui::Button("Reset Ukuran (1.0x)", ImVec2(-1.0f, 34.0f*s))) {
