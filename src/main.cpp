@@ -8,6 +8,7 @@
 #include <android/log.h>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -24,7 +25,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.3, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.4, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -165,6 +166,26 @@ static UncompressAnimFn     g_uncompressAnim = nullptr;
 static AddAnimFn            g_addAnim = nullptr;
 static BlendAnimFn          g_blendAnim = nullptr;
 static RemoveAllAnimsFn     g_removeAllAnims = nullptr;
+// 64-bit CBaseModelInfo layout from the Android 2.10 class declaration.
+// m_pRwObject follows vptr, name/ref metadata, collision model and LOD distance.
+struct BaseModelInfo64Layout {
+    uintptr_t vtable;
+    uint32_t hashKey;
+    char modelName[21];
+    int16_t numRefs;
+    int16_t txdIndex;
+    uint8_t alpha;
+    uint8_t num2dEffects;
+    int16_t n2dEffects;
+    int16_t dynamicIndex;
+    uint16_t flags;
+    void* colModel;
+    float lodDistance;
+    void* rwObject;
+};
+static_assert(offsetof(BaseModelInfo64Layout, rwObject) == 0x40,
+              "Unexpected 64-bit CBaseModelInfo layout");
+
 static uint32_t             g_transformLogCount = 0;
 static uint32_t             g_rwScaleWarnCount = 0;
 
@@ -306,7 +327,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.7.0 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.7.4 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -1092,6 +1113,9 @@ static std::mutex g_actorCmdMutex;
 static std::vector<ActorCmd> g_actorCmdQueue;
 static std::unordered_map<uint64_t, SpawnedActorEnt> g_spawnedActors;
 static SpawnedActorEnt g_previewActor {};
+static PlacedActor g_pendingPreviewData {};
+static bool g_pendingPreview = false;
+static int64_t g_pendingPreviewRetryMs = 0;
 static int64_t g_lastActorMaintainMs = 0;
 
 static void EnqueueActorCmd(const ActorCmd& cmd) {
@@ -1115,6 +1139,20 @@ static void EnqueueActorCmd(const ActorCmd& cmd) {
     if (g_actorCmdQueue.size() < 128) {
         g_actorCmdQueue.push_back(cmd);
     }
+}
+
+static void* GetPedModelRwObject(int32_t modelId, void** outModelInfo = nullptr) {
+    if (outModelInfo) *outModelInfo = nullptr;
+    if (!g_modelInfoPtrs || modelId < 0 || modelId > 312) return nullptr;
+
+    void* modelInfo = g_modelInfoPtrs[modelId];
+    if (!modelInfo || reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) return nullptr;
+    if (outModelInfo) *outModelInfo = modelInfo;
+
+    const auto* layout = reinterpret_cast<const BaseModelInfo64Layout*>(modelInfo);
+    void* rwObject = layout->rwObject;
+    if (!rwObject || reinterpret_cast<uintptr_t>(rwObject) < 0x10000) return nullptr;
+    return rwObject;
 }
 
 static bool HasPedCreator() {
@@ -1200,8 +1238,13 @@ static void ApplyPedTransformOnGameThread(void* ped, const Vec3& pos, const Vec3
         m[14] = pos.z;
     }
 
-    if (g_updateRwMatrix) g_updateRwMatrix(ped);
-    if (g_updateRwFrame) g_updateRwFrame(ped);
+    // Entity::UpdateRwMatrix/UpdateRwFrame operate on the RenderWare object.
+    // Do not enter those paths for a ped whose clump has not been created.
+    void* rwObject = *reinterpret_cast<void**>(base + 0x20); // CEntity::m_pRwObject
+    if (rwObject && reinterpret_cast<uintptr_t>(rwObject) >= 0x10000) {
+        if (g_updateRwMatrix) g_updateRwMatrix(ped);
+        if (g_updateRwFrame) g_updateRwFrame(ped);
+    }
 }
 
 static bool ApplyActorAnimOnGameThread(SpawnedActorEnt& ent, int64_t nowMs) {
@@ -1352,7 +1395,10 @@ static void UpdateActorHeldPropOnGameThread(SpawnedActorEnt& ent,
     ent.heldLastPos = finalPos;
 }
 
-static void* SpawnPedOnGameThread(const PlacedActor& actor, std::string& outStatus) {
+static void* SpawnPedOnGameThread(const PlacedActor& actor,
+                                  std::string& outStatus,
+                                  bool* outWaitingForModel = nullptr) {
+    if (outWaitingForModel) *outWaitingForModel = false;
     if (!HasPedCreator()) {
         outStatus = "Simbol spawn aktor belum tersedia.";
         return nullptr;
@@ -1361,17 +1407,42 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor, std::string& outStat
         outStatus = "ID skin aktor tidak valid: " + std::to_string(actor.modelId);
         return nullptr;
     }
-    if (g_requestModel && g_loadRequested) {
-        const bool alreadyLoaded = (g_hasModelLoaded != nullptr) ? g_hasModelLoaded(actor.modelId) : false;
-        if (!alreadyLoaded) {
+    // CStreaming::HasModelLoaded is inline in the Android 2.10 headers and is
+    // commonly not exported as a dynamic symbol. Checking that optional symbol
+    // can silently skip the readiness test. CBaseModelInfo::m_pRwObject is the
+    // authoritative prerequisite used by CPed::SetModelIndex/RpAnimBlendClumpInit.
+    void* modelInfo = nullptr;
+    void* modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo);
+    if (!modelInfo) {
+        outStatus = "Data model GTA untuk aktor ID " + std::to_string(actor.modelId) + " tidak tersedia.";
+        WriteLog("SpawnPed blocked: model info missing id=%d table=%p.", actor.modelId, g_modelInfoPtrs);
+        return nullptr;
+    }
+    if (!modelRwObject) {
+        if (g_requestModel) {
             g_requestModel(actor.modelId, 2); // STRFLAG_DONTDELETE
+        }
+        if (g_loadRequested) {
             g_loadRequested(false);
         }
-        if (g_hasModelLoaded != nullptr && !g_hasModelLoaded(actor.modelId)) {
-            WriteLog("SpawnPed waiting model stream ID %d.", actor.modelId);
-            outStatus = "Model aktor ID " + std::to_string(actor.modelId) + " belum siap di memori.";
-            return nullptr;
+        modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo);
+    }
+    if (!modelRwObject) {
+        if (outWaitingForModel) *outWaitingForModel = true;
+        outStatus = "Memuat model aktor ID " + std::to_string(actor.modelId) + "...";
+        static int32_t lastWaitModelId = -1;
+        static int64_t lastWaitLogMs = 0;
+        const int64_t waitNow = NowMs();
+        if (lastWaitModelId != actor.modelId || waitNow - lastWaitLogMs >= 1000) {
+            WriteLog("SpawnPed deferred: model RW object not ready id=%d info=%p request=%p load=%p hasLoadedSym=%p.",
+                     actor.modelId, modelInfo,
+                     reinterpret_cast<void*>(g_requestModel),
+                     reinterpret_cast<void*>(g_loadRequested),
+                     reinterpret_cast<void*>(g_hasModelLoaded));
+            lastWaitModelId = actor.modelId;
+            lastWaitLogMs = waitNow;
         }
+        return nullptr;
     }
 
     const int pedType = (actor.gender == ActorGender::Female) ? 5 : 4; // CIVFEMALE : CIVMALE
@@ -1390,6 +1461,16 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor, std::string& outStat
     if (!ped || reinterpret_cast<uintptr_t>(ped) < 0x10000) {
         WriteLog("SpawnPed failed for model ID %d.", actor.modelId);
         outStatus = "Gagal spawn aktor ID " + std::to_string(actor.modelId) + ".";
+        return nullptr;
+    }
+
+    // Defensive postcondition: every live CPed must own its RenderWare clump.
+    // If the factory returned a partial entity, remove it through the engine API.
+    void* pedRwObject = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(ped) + 0x20);
+    if (!pedRwObject || reinterpret_cast<uintptr_t>(pedRwObject) < 0x10000) {
+        WriteLog("SpawnPed rejected partial ped: model=%d ped=%p rw=%p.", actor.modelId, ped, pedRwObject);
+        if (g_populationRemovePed) g_populationRemovePed(ped);
+        outStatus = "Model aktor ID " + std::to_string(actor.modelId) + " belum memiliki clump.";
         return nullptr;
     }
 
@@ -1442,12 +1523,15 @@ static void ProcessActorCommandsOnGameThread() {
         std::string status;
         switch (cmd.type) {
             case ActorCmdType::Preview: {
+                // A newer preview command supersedes any pending stream request.
+                g_pendingPreview = false;
                 DespawnActorHeldProp(g_previewActor, &liveObjPool, objPoolValid);
                 if (g_previewActor.ped) {
                     DespawnPedOnGameThread(g_previewActor.ped, g_previewActor.modelId, &livePedPool, pedPoolValid);
                 }
                 g_previewActor = {};
-                void* ped = SpawnPedOnGameThread(cmd.data, status);
+                bool waitingForModel = false;
+                void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel);
                 if (ped) {
                     g_previewActor.ped = ped;
                     g_previewActor.modelId = cmd.data.modelId;
@@ -1455,12 +1539,18 @@ static void ProcessActorCommandsOnGameThread() {
                     g_previewActor.data = cmd.data;
                     livePedPool.insert(ped);
                     SetActorStatus("Preview: " + cmd.data.name + " (ID " + std::to_string(cmd.data.modelId) + ")");
+                } else if (waitingForModel) {
+                    g_pendingPreviewData = cmd.data;
+                    g_pendingPreview = true;
+                    g_pendingPreviewRetryMs = now + 400;
+                    SetActorStatus(status);
                 } else if (!status.empty()) {
                     SetActorStatus(status);
                 }
                 break;
             }
             case ActorCmdType::PreviewPick: {
+                g_pendingPreview = false;
                 auto itOld = g_spawnedActors.find(cmd.actorId);
                 if (itOld != g_spawnedActors.end()) {
                     DespawnActorHeldProp(itOld->second, &liveObjPool, objPoolValid);
@@ -1496,6 +1586,7 @@ static void ProcessActorCommandsOnGameThread() {
                 break;
             }
             case ActorCmdType::PreviewCancel: {
+                g_pendingPreview = false;
                 DespawnActorHeldProp(g_previewActor, &liveObjPool, objPoolValid);
                 if (g_previewActor.ped) {
                     DespawnPedOnGameThread(g_previewActor.ped, g_previewActor.modelId, &livePedPool, pedPoolValid);
@@ -1618,7 +1709,7 @@ static void ProcessActorCommandsOnGameThread() {
 }
 
 static void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowMs) {
-    if (g_spawnedActors.empty() && !g_previewActor.ped) return;
+    if (g_spawnedActors.empty() && !g_previewActor.ped && !g_pendingPreview) return;
     if (nowMs - g_lastActorMaintainMs < 250) return;
     g_lastActorMaintainMs = nowMs;
 
@@ -1626,6 +1717,33 @@ static void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowM
     const bool pedPoolValid = CollectLivePedPool(livePedPool);
     std::unordered_set<void*> liveObjPool;
     const bool objPoolValid = CollectLiveObjectPool(liveObjPool);
+
+    // Retry a preview after streaming finishes. Never call CPopulation::AddPed
+    // until the model owns an RW object, otherwise CPed::SetModelIndex may pass a
+    // null RpClump into the animation initialization routines.
+    if (g_pendingPreview && nowMs >= g_pendingPreviewRetryMs) {
+        std::string status;
+        bool waitingForModel = false;
+        void* ped = SpawnPedOnGameThread(g_pendingPreviewData, status, &waitingForModel);
+        if (ped) {
+            g_previewActor.ped = ped;
+            g_previewActor.modelId = g_pendingPreviewData.modelId;
+            g_previewActor.lastPos = g_pendingPreviewData.pos;
+            g_previewActor.data = g_pendingPreviewData;
+            g_pendingPreview = false;
+            livePedPool.insert(ped);
+            SetActorStatus("Preview: " + g_pendingPreviewData.name +
+                           " (ID " + std::to_string(g_pendingPreviewData.modelId) + ")");
+            WriteLog("Actor preview ready after streaming: model=%d ped=%p.",
+                     g_pendingPreviewData.modelId, ped);
+        } else if (waitingForModel) {
+            g_pendingPreviewRetryMs = nowMs + 400;
+            if (!status.empty()) SetActorStatus(status);
+        } else {
+            g_pendingPreview = false;
+            if (!status.empty()) SetActorStatus(status);
+        }
+    }
 
     // Keep live preview actor pinned in front of the player without wandering.
     if (g_previewActor.ped && IsTrackedPedLive(g_previewActor.ped, g_previewActor.modelId, &livePedPool, pedPoolValid)) {
@@ -3589,7 +3707,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.3 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.4 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -3692,13 +3810,14 @@ ON_MOD_LOAD() {
                  reinterpret_cast<void*>(g_calcScreenCoors4),
                  const_cast<const uint8_t*>(g_userPause),
                  const_cast<const uint8_t*>(g_codePause));
-        WriteLog("SpawnSymbols: create1=%p create2=%p opNew=%p ctor2=%p reqModel=%p loadReq=%p modelInfo=%p updMat=%p updFrame=%p allocMat=%p",
+        WriteLog("SpawnSymbols: create1=%p create2=%p opNew=%p ctor2=%p reqModel=%p loadReq=%p hasLoaded=%p modelInfo=%p updMat=%p updFrame=%p allocMat=%p",
                  reinterpret_cast<void*>(g_objectCreate1),
                  reinterpret_cast<void*>(g_objectCreate2),
                  reinterpret_cast<void*>(g_objectNew),
                  reinterpret_cast<void*>(g_objectCtor2),
                  reinterpret_cast<void*>(g_requestModel),
                  reinterpret_cast<void*>(g_loadRequested),
+                 reinterpret_cast<void*>(g_hasModelLoaded),
                  reinterpret_cast<void*>(g_modelInfoPtrs),
                  reinterpret_cast<void*>(g_updateRwMatrix),
                  reinterpret_cast<void*>(g_updateRwFrame),
