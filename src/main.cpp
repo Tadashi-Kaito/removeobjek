@@ -25,7 +25,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.6, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.9, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -73,6 +73,9 @@ using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 using RequestModelFn       = void (*)(int, int);
 using LoadRequestedFn      = void (*)(bool);
 using HasModelLoadedFn     = bool (*)(int);
+using AddPedModelFn        = void* (*)(int);
+using SetModelColModelFn   = void (*)(void*, void*, bool);
+using RequestSpecialModelFn = void (*)(int, const char*, int);
 using ObjectCreate1Fn      = void* (*)(int);
 using ObjectCreate2Fn      = void* (*)(int, bool);
 using ObjectNewFn          = void* (*)(size_t);
@@ -95,7 +98,9 @@ using GetAnimFn            = void* (*)(const char*, const void*);
 using UncompressAnimFn     = void (*)(void*);
 using AddAnimFn            = void* (*)(void*, void*, int);
 using BlendAnimFn          = void* (*)(void*, void*, int, float);
-using RemoveAllAnimsFn     = void (*)(void*);
+using GetClumpAnimAssociationFn = void* (*)(void*, bool, void*);
+using SetAnimBlendToFn          = void (*)(void*, float, float);
+using AnimClumpIsInitializedFn  = bool (*)(void*);
 constexpr uint64_t kEntityUsesCollisionMask = 1ULL << 0;
 constexpr uint64_t kEntityVisibleMask       = 1ULL << 7;
 
@@ -140,6 +145,12 @@ static volatile uint8_t*    g_codePause = nullptr;
 static RequestModelFn       g_requestModel = nullptr;
 static LoadRequestedFn      g_loadRequested = nullptr;
 static HasModelLoadedFn     g_hasModelLoaded = nullptr;
+static AddPedModelFn        g_addPedModel = nullptr;
+static SetModelColModelFn   g_setModelColModel = nullptr;
+static RequestSpecialModelFn g_requestSpecialModel = nullptr;
+static void*                g_tempPedColModel = nullptr;
+static bool                 g_specialPedModelInitialized[2] = { false, false };
+static bool                 g_specialPedRequestIssued[2] = { false, false };
 static ObjectCreate1Fn      g_objectCreate1 = nullptr;
 static ObjectCreate2Fn      g_objectCreate2 = nullptr;
 static ObjectNewFn          g_objectNew = nullptr;
@@ -165,7 +176,9 @@ static GetAnimFn            g_getAnim = nullptr;
 static UncompressAnimFn     g_uncompressAnim = nullptr;
 static AddAnimFn            g_addAnim = nullptr;
 static BlendAnimFn          g_blendAnim = nullptr;
-static RemoveAllAnimsFn     g_removeAllAnims = nullptr;
+static GetClumpAnimAssociationFn g_getClumpAnimAssociation = nullptr;
+static SetAnimBlendToFn          g_setAnimBlendTo = nullptr;
+static AnimClumpIsInitializedFn  g_animClumpIsInitialized = nullptr;
 // 64-bit CBaseModelInfo layout from the Android 2.10 class declaration.
 // m_pRwObject follows vptr, name/ref metadata, collision model and LOD distance.
 struct BaseModelInfo64Layout {
@@ -327,7 +340,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.7.6 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.7.9 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -1079,6 +1092,7 @@ struct SpawnedActorEnt {
     Vec3 lastPos {};
     std::string appliedAnimBlock;
     std::string appliedAnimName;
+    void* appliedAnimHierarchy = nullptr; // Hierarchy currently applied by this plugin.
     int64_t animRetryMs = 0;
     int64_t animBlockReqMs = 0;
     int64_t respawnRetryMs = 0;
@@ -1140,6 +1154,117 @@ static void EnqueueActorCmd(const ActorCmd& cmd) {
     if (g_actorCmdQueue.size() < 128) {
         g_actorCmdQueue.push_back(cmd);
     }
+}
+
+
+static bool EnsureSpecialMissionPedModel(int32_t modelId, std::string& outStatus) {
+    int slot = -1;
+    const char* modelName = nullptr;
+    if (modelId == 1) {
+        slot = 0;
+        modelName = "TRUTH";
+    } else if (modelId == 2) {
+        slot = 1;
+        modelName = "MACCER";
+    } else {
+        return true;
+    }
+
+    if (!g_modelInfoPtrs) {
+        outStatus = "Tabel model GTA belum tersedia untuk aktor khusus.";
+        WriteLog("SpecialPed blocked: model-info table unavailable id=%d.", modelId);
+        return false;
+    }
+
+    void* modelInfo = g_modelInfoPtrs[modelId];
+    if (!g_specialPedModelInitialized[slot]) {
+        if (!g_addPedModel || !g_setModelColModel || !g_tempPedColModel) {
+            outStatus = "Simbol inisialisasi model khusus " + std::string(modelName) + " belum tersedia.";
+            WriteLog("SpecialPed blocked: missing setup symbols id=%d add=%p setCol=%p pedCol=%p.",
+                     modelId, reinterpret_cast<void*>(g_addPedModel),
+                     reinterpret_cast<void*>(g_setModelColModel), g_tempPedColModel);
+            return false;
+        }
+
+        // Special mission slots must receive a fresh CPedModelInfo even when another
+        // component has already left a non-null model-info pointer in the slot.
+        // This mirrors the game's special-character setup used by SA compatibility layers.
+        void* previousModelInfo = modelInfo;
+        modelInfo = g_addPedModel(modelId);
+        if (!modelInfo || reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) {
+            outStatus = "Gagal membuat data model khusus " + std::string(modelName) + ".";
+            WriteLog("SpecialPed registration failed: AddPedModel returned %p for id=%d previous=%p.",
+                     modelInfo, modelId, previousModelInfo);
+            return false;
+        }
+
+        if (g_modelInfoPtrs[modelId] != modelInfo) {
+            outStatus = "Registrasi data model khusus " + std::string(modelName) + " tidak cocok.";
+            WriteLog("SpecialPed registration mismatch: id=%d returned=%p table=%p previous=%p.",
+                     modelId, modelInfo, g_modelInfoPtrs[modelId], previousModelInfo);
+            return false;
+        }
+
+        // AddPedModel initializes a fresh CPedModelInfo. Attach the shared pedestrian
+        // collision model required by the game before asking the streamer for its DFF/TXD.
+        g_setModelColModel(modelInfo, g_tempPedColModel, false);
+        g_specialPedModelInitialized[slot] = true;
+        WriteLog("SpecialPed model-info initialized: id=%d name=%s previous=%p info=%p col=%p.",
+                 modelId, modelName, previousModelInfo, modelInfo, g_tempPedColModel);
+    } else {
+        modelInfo = g_modelInfoPtrs[modelId];
+    }
+
+    if (reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) {
+        outStatus = "Data model khusus " + std::string(modelName) + " tidak valid.";
+        WriteLog("SpecialPed invalid model-info pointer: id=%d info=%p.", modelId, modelInfo);
+        return false;
+    }
+
+    auto** vtable = *reinterpret_cast<void***>(modelInfo);
+    if (!vtable || !vtable[5]) {
+        outStatus = "Tipe data model khusus " + std::string(modelName) + " tidak valid.";
+        WriteLog("SpecialPed invalid model-info vtable: id=%d info=%p vtable=%p.",
+                 modelId, modelInfo, vtable ? *reinterpret_cast<void**>(vtable) : nullptr);
+        return false;
+    }
+
+    using GetModelTypeFn = uint8_t (*)(void*);
+    const uint8_t modelType = reinterpret_cast<GetModelTypeFn>(vtable[5])(modelInfo);
+    if (modelType != 7) { // MI_TYPE_PED
+        outStatus = "ID " + std::to_string(modelId) + " bukan data model ped.";
+        WriteLog("SpecialPed wrong model type: id=%d info=%p type=%u expected=7.",
+                 modelId, modelInfo, static_cast<unsigned>(modelType));
+        return false;
+    }
+
+    const auto* layout = reinterpret_cast<const BaseModelInfo64Layout*>(modelInfo);
+    if (!layout->colModel) {
+        if (!g_setModelColModel || !g_tempPedColModel) {
+            outStatus = "Collision model khusus " + std::string(modelName) + " belum tersedia.";
+            WriteLog("SpecialPed missing collision model: id=%d info=%p setCol=%p pedCol=%p.",
+                     modelId, modelInfo, reinterpret_cast<void*>(g_setModelColModel), g_tempPedColModel);
+            return false;
+        }
+        g_setModelColModel(modelInfo, g_tempPedColModel, false);
+    }
+
+    if (!g_requestSpecialModel) {
+        outStatus = "Streaming khusus " + std::string(modelName) + " tidak tersedia.";
+        WriteLog("SpecialPed blocked: CStreaming::RequestSpecialModel missing for id=%d.", modelId);
+        return false;
+    }
+
+    if (!g_specialPedRequestIssued[slot]) {
+        // Truth and Maccer are mission models in slots 1 and 2, not ordinary peds.ide
+        // entries. RequestSpecialModel assigns their DFF/TXD streaming metadata by name.
+        g_requestSpecialModel(modelId, modelName, 2); // STRFLAG_DONTDELETE
+        g_specialPedRequestIssued[slot] = true;
+        WriteLog("SpecialPed streaming request issued: id=%d name=%s info=%p.",
+                 modelId, modelName, modelInfo);
+    }
+
+    return true;
 }
 
 static void* GetPedModelRwObject(int32_t modelId,
@@ -1216,43 +1341,38 @@ static void ApplyPedTransformOnGameThread(void* ped, const Vec3& pos, const Vec3
     constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
     const float rad = rotDeg.z * kDegToRad;
 
-    // Zero velocities so physics never slides or drops the actor while moving/rotating.
-    auto* moveSpeed = reinterpret_cast<Vec3*>(base + 0x50); // CPhysical::m_vecMoveSpeed approx safe check below
-    (void)moveSpeed;
-
     if (g_setPosn) {
         g_setPosn(ped, pos.x, pos.y, pos.z);
     } else {
-        auto** matSlot = reinterpret_cast<float**>(base + 0x18);
-        if (matSlot && *matSlot && reinterpret_cast<uintptr_t>(*matSlot) >= 0x10000) {
-            float* m = *matSlot;
-            m[12] = pos.x;
-            m[13] = pos.y;
-            m[14] = pos.z;
-        }
+        *reinterpret_cast<Vec3*>(base + 0x08) = pos;
+    }
+
+    // SetHeading only changes the simple placement heading when m_matrix is null.
+    // Allocate the real matrix first so actor yaw is written into its live transform.
+    auto** matSlot = reinterpret_cast<float**>(base + 0x18);
+    float* mat = matSlot ? *matSlot : nullptr;
+    if ((!mat || reinterpret_cast<uintptr_t>(mat) < 0x10000) && g_allocateMatrix) {
+        g_allocateMatrix(ped);
+        mat = matSlot ? *matSlot : nullptr;
     }
 
     if (g_setHeading) {
         g_setHeading(ped, rad);
     }
 
-    // Also update matrix directly for heading Z so orientation responds immediately.
-    auto** matSlot = reinterpret_cast<float**>(base + 0x18);
-    if (matSlot && *matSlot && reinterpret_cast<uintptr_t>(*matSlot) >= 0x10000) {
-        float* m = *matSlot;
+    if (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000) {
         const float c = std::cos(rad);
         const float s = std::sin(rad);
-        m[0] = c;  m[1] = s;  m[2] = 0.0f;
-        m[4] = -s; m[5] = c;  m[6] = 0.0f;
-        m[8] = 0.0f; m[9] = 0.0f; m[10] = 1.0f;
-        m[12] = pos.x;
-        m[13] = pos.y;
-        m[14] = pos.z;
+        mat[0] = c; mat[1] = s; mat[2] = 0.0f; mat[3] = 0.0f;
+        mat[4] = -s; mat[5] = c; mat[6] = 0.0f; mat[7] = 0.0f;
+        mat[8] = 0.0f; mat[9] = 0.0f; mat[10] = 1.0f; mat[11] = 0.0f;
+        mat[12] = pos.x; mat[13] = pos.y; mat[14] = pos.z;
+    } else {
+        WriteLog("Actor rotation matrix unavailable ped=%p alloc=%p.",
+                 ped, reinterpret_cast<void*>(g_allocateMatrix));
     }
 
-    // Entity::UpdateRwMatrix/UpdateRwFrame operate on the RenderWare object.
-    // Do not enter those paths for a ped whose clump has not been created.
-    void* rwObject = *reinterpret_cast<void**>(base + 0x20); // CEntity::m_pRwObject
+    void* rwObject = *reinterpret_cast<void**>(base + 0x20);
     if (rwObject && reinterpret_cast<uintptr_t>(rwObject) >= 0x10000) {
         if (g_updateRwMatrix) g_updateRwMatrix(ped);
         if (g_updateRwFrame) g_updateRwFrame(ped);
@@ -1293,9 +1413,8 @@ static bool ApplyActorAnimOnGameThread(SpawnedActorEnt& ent, int64_t nowMs) {
     if (g_uncompressAnim) {
         g_uncompressAnim(hier);
     }
-    if (g_removeAllAnims) {
-        g_removeAllAnims(clump);
-    }
+    // BlendAnimation performs the native cross-fade. Do not remove every clump
+    // association: GTA ped tasks may still hold pointers to movement/action associations.
     const int flags = ent.data.animLoop ? (0x02 | 0x04) : 0x01; // LOOP | UPDATE_SPEED or STARTED
     void* assoc = nullptr;
     if (g_blendAnim) {
@@ -1306,6 +1425,7 @@ static bool ApplyActorAnimOnGameThread(SpawnedActorEnt& ent, int64_t nowMs) {
     if (assoc) {
         ent.appliedAnimBlock = ent.data.animBlock;
         ent.appliedAnimName = ent.data.animName;
+        ent.appliedAnimHierarchy = hier;
         ent.animRetryMs = 0;
         WriteLog("ActorAnim OK id=%llu %s/%s assoc=%p",
                  static_cast<unsigned long long>(ent.data.id),
@@ -1417,6 +1537,9 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor,
     }
     if (actor.modelId <= 0 || actor.modelId > 312) {
         outStatus = "ID skin aktor tidak valid: " + std::to_string(actor.modelId);
+        return nullptr;
+    }
+    if (!EnsureSpecialMissionPedModel(actor.modelId, outStatus)) {
         return nullptr;
     }
     // CStreaming::HasModelLoaded is inline in the Android 2.10 headers and is
@@ -1697,14 +1820,39 @@ static void ProcessActorCommandsOnGameThread() {
             case ActorCmdType::ClearAnim: {
                 auto it = g_spawnedActors.find(cmd.actorId);
                 if (it != g_spawnedActors.end()) {
-                    it->second.data.animBlock.clear();
-                    it->second.data.animName.clear();
-                    it->second.data.animLabel.clear();
-                    it->second.appliedAnimBlock.clear();
-                    it->second.appliedAnimName.clear();
-                    if (IsTrackedPedLive(it->second.ped, it->second.modelId, &livePedPool, pedPoolValid) && g_removeAllAnims) {
-                        void* clump = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(it->second.ped) + 0x20);
-                        if (clump) g_removeAllAnims(clump);
+                    SpawnedActorEnt& actor = it->second;
+                    actor.data.animBlock.clear();
+                    actor.data.animName.clear();
+                    actor.data.animLabel.clear();
+                    actor.appliedAnimBlock.clear();
+                    actor.appliedAnimName.clear();
+
+                    bool fadeRequested = false;
+                    if (IsTrackedPedLive(actor.ped, actor.modelId, &livePedPool, pedPoolValid) &&
+                        actor.appliedAnimHierarchy &&
+                        g_getClumpAnimAssociation && g_setAnimBlendTo) {
+                        const uintptr_t pedBase = reinterpret_cast<uintptr_t>(actor.ped);
+                        void* clump = *reinterpret_cast<void**>(pedBase + 0x20);
+                        const bool validClump = clump && reinterpret_cast<uintptr_t>(clump) >= 0x10000;
+                        const bool animDataReady = validClump &&
+                            (!g_animClumpIsInitialized || g_animClumpIsInitialized(clump));
+                        if (animDataReady) {
+                            void* association = g_getClumpAnimAssociation(
+                                clump, false, actor.appliedAnimHierarchy);
+                            if (association && reinterpret_cast<uintptr_t>(association) >= 0x10000) {
+                                // Fade out only the animation installed by this plugin.
+                                g_setAnimBlendTo(association, 0.0f, 8.0f);
+                                fadeRequested = true;
+                                WriteLog("ActorAnim clear fade requested actor=%llu hierarchy=%p association=%p.",
+                                         static_cast<unsigned long long>(cmd.actorId),
+                                         actor.appliedAnimHierarchy, association);
+                            }
+                        }
+                    }
+                    actor.appliedAnimHierarchy = nullptr;
+                    if (!fadeRequested) {
+                        WriteLog("ActorAnim clear: no live plugin association actor=%llu.",
+                                 static_cast<unsigned long long>(cmd.actorId));
                     }
                     SetActorStatus("Anim dihentikan.");
                 }
@@ -1811,6 +1959,7 @@ static void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowM
                     ent.respawnRetryMs = 0;
                     ent.appliedAnimBlock.clear();
                     ent.appliedAnimName.clear();
+                    ent.appliedAnimHierarchy = nullptr;
                     livePedPool.insert(ped);
                     if (!ent.data.animBlock.empty() && !ent.data.animName.empty()) {
                         ApplyActorAnimOnGameThread(ent, nowMs);
@@ -1847,6 +1996,7 @@ static void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowM
                     ent.respawnRetryMs = 0;
                     ent.appliedAnimBlock.clear();
                     ent.appliedAnimName.clear();
+                    ent.appliedAnimHierarchy = nullptr;
                     livePedPool.insert(ped);
                     if (!ent.data.animBlock.empty() && !ent.data.animName.empty()) {
                         ApplyActorAnimOnGameThread(ent, nowMs);
@@ -3798,7 +3948,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.6 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.9 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -3824,6 +3974,10 @@ ON_MOD_LOAD() {
         g_requestModel       = reinterpret_cast<RequestModelFn>(aml->GetSym(gameLib, "_ZN10CStreaming12RequestModelEii"));
         g_loadRequested      = reinterpret_cast<LoadRequestedFn>(aml->GetSym(gameLib, "_ZN10CStreaming22LoadAllRequestedModelsEb"));
         g_hasModelLoaded     = reinterpret_cast<HasModelLoadedFn>(aml->GetSym(gameLib, "_ZN10CStreaming14HasModelLoadedEi"));
+        g_addPedModel        = reinterpret_cast<AddPedModelFn>(aml->GetSym(gameLib, "_ZN10CModelInfo11AddPedModelEi"));
+        g_setModelColModel   = reinterpret_cast<SetModelColModelFn>(aml->GetSym(gameLib, "_ZN14CBaseModelInfo11SetColModelEP9CColModelb"));
+        g_requestSpecialModel = reinterpret_cast<RequestSpecialModelFn>(aml->GetSym(gameLib, "_ZN10CStreaming19RequestSpecialModelEiPKci"));
+        g_tempPedColModel    = reinterpret_cast<void*>(aml->GetSym(gameLib, "_ZN14CTempColModels15ms_colModelPed1E"));
         g_objectCreate1      = reinterpret_cast<ObjectCreate1Fn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEi"));
         g_objectCreate2      = reinterpret_cast<ObjectCreate2Fn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEib"));
         g_objectNew          = reinterpret_cast<ObjectNewFn>(aml->GetSym(gameLib, "_ZN7CObjectnwEm"));
@@ -3867,11 +4021,18 @@ ON_MOD_LOAD() {
         g_uncompressAnim    = reinterpret_cast<UncompressAnimFn>(aml->GetSym(gameLib, "_ZN12CAnimManager19UncompressAnimationEP19CAnimBlendHierarchy"));
         g_addAnim           = reinterpret_cast<AddAnimFn>(aml->GetSym(gameLib, "_ZN12CAnimManager12AddAnimationEP7RpClumpP19CAnimBlendHierarchyi"));
         g_blendAnim         = reinterpret_cast<BlendAnimFn>(aml->GetSym(gameLib, "_ZN12CAnimManager14BlendAnimationEP7RpClumpP19CAnimBlendHierarchyif"));
-        g_removeAllAnims    = reinterpret_cast<RemoveAllAnimsFn>(aml->GetSym(gameLib, "_Z37RpAnimBlendClumpRemoveAllAssociationsP7RpClump"));
+        g_getClumpAnimAssociation = reinterpret_cast<GetClumpAnimAssociationFn>(aml->GetSym(gameLib, "_Z30RpAnimBlendClumpGetAssociationP7RpClumpbP19CAnimBlendHierarchy"));
+        g_setAnimBlendTo = reinterpret_cast<SetAnimBlendToFn>(aml->GetSym(gameLib, "_ZN21CAnimBlendAssociation10SetBlendToEff"));
+        g_animClumpIsInitialized = reinterpret_cast<AnimClumpIsInitializedFn>(aml->GetSym(gameLib, "_Z29RpAnimBlendClumpIsInitializedP7RpClump"));
 
         g_state.hasPedCreate = HasPedCreator();
         g_state.hasAnimApi   = (g_getAnimBlock != nullptr && g_getAnim != nullptr && (g_addAnim != nullptr || g_blendAnim != nullptr));
-        WriteLog("ActorSymbols: pedPool=%p getPed=%p civNew=%p civCtor=%p popAdd=%p popRemove=%p setPosn=%p setHdg=%p createdBy=%p bonePos=%p animBlk=%p animIdx=%p getAnim=%p addAnim=%p blendAnim=%p remAnim=%p",
+        WriteLog("SpecialPedSymbols: addPedModel=%p setColModel=%p pedCol=%p requestSpecial=%p.",
+                 reinterpret_cast<void*>(g_addPedModel),
+                 reinterpret_cast<void*>(g_setModelColModel),
+                 g_tempPedColModel,
+                 reinterpret_cast<void*>(g_requestSpecialModel));
+        WriteLog("ActorSymbols: pedPool=%p getPed=%p civNew=%p civCtor=%p popAdd=%p popRemove=%p setPosn=%p setHdg=%p createdBy=%p bonePos=%p animBlk=%p animIdx=%p getAnim=%p addAnim=%p blendAnim=%p getAnimAssoc=%p setBlendTo=%p animClumpInit=%p",
                  reinterpret_cast<void*>(g_pedPoolPtr),
                  reinterpret_cast<void*>(g_getPed),
                  reinterpret_cast<void*>(g_civPedNew),
@@ -3887,7 +4048,9 @@ ON_MOD_LOAD() {
                  reinterpret_cast<void*>(g_getAnim),
                  reinterpret_cast<void*>(g_addAnim),
                  reinterpret_cast<void*>(g_blendAnim),
-                 reinterpret_cast<void*>(g_removeAllAnims));
+                 reinterpret_cast<void*>(g_getClumpAnimAssociation),
+                 reinterpret_cast<void*>(g_setAnimBlendTo),
+                 reinterpret_cast<void*>(g_animClumpIsInitialized));
 
         WriteLog("Symbols: player=%p coors=%p add=%p rem=%p range=%p getObj=%p objPool=%p proj6=%p proj4=%p uPause=%p cPause=%p",
                  reinterpret_cast<void*>(g_findPlayerPed),
