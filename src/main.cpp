@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.4, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.5, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -82,6 +82,7 @@ constexpr uint64_t kEntityUsesCollisionMask = 1ULL << 0;
 constexpr uint64_t kEntityVisibleMask       = 1ULL << 7;
 
 struct ScaledObjectInfo {
+    int32_t modelId = 0;
     Vec3 pos { 0.0f, 0.0f, 0.0f };
     float rot[3][3] { {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f} };
     Vec3 scaleVec { 1.0f, 1.0f, 1.0f };
@@ -133,9 +134,23 @@ static uint32_t             g_transformLogCount = 0;
 static uint32_t             g_rwScaleWarnCount = 0;
 
 // Spawned mapping entities (game thread only)
+struct SpawnedMapObj {
+    void* ent = nullptr;
+    uint64_t mapId = 0;
+    int32_t modelId = 0;
+    Vec3 pos {};
+    Vec3 rot {};
+    Vec3 scaleVec { 1.0f, 1.0f, 1.0f };
+};
+
 static void* g_previewEntity = nullptr;
-static std::unordered_map<uint64_t, void*> g_spawnedMapObjs;
+static int32_t g_previewModelId = 0;
+static Vec3 g_previewPos {};
+static std::unordered_map<uint64_t, SpawnedMapObj> g_spawnedMapObjs;
+static std::unordered_set<uint64_t> g_loadedMapIds;
 static std::unordered_map<void*, ScaledObjectInfo> g_scaledColliders;
+static int64_t g_lastMapMaintainMs = 0;
+static uint32_t g_staleSkipLogCount = 0;
 
 enum class MapCmdType {
     None = 0,
@@ -256,7 +271,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.6.4 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.6.5 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -466,6 +481,7 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     // Track scaled OBB collider data so player collides solidly with the exact resized dimensions.
     if (isScaled) {
         ScaledObjectInfo& info = g_scaledColliders[ent];
+        info.modelId = static_cast<int32_t>(*reinterpret_cast<const uint16_t*>(base + 0x32));
         info.pos = pos;
         for (int r = 0; r < 3; ++r)
             for (int c = 0; c < 3; ++c)
@@ -506,6 +522,49 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     }
 }
 
+static bool CollectLiveObjectPool(std::unordered_set<void*>& outLive) {
+    outLive.clear();
+    if (!g_objectPoolPtr || !*g_objectPoolPtr || !g_getPoolObj) return false;
+    RawPool* pool = *g_objectPoolPtr;
+    if (!pool->objects || !pool->byteMap || pool->size <= 0 || pool->size >= 20000) return false;
+    for (int32_t i = 0; i < pool->size; ++i) {
+        if (pool->byteMap[i] & 0x80) continue;
+        const int handle = (i << 8) | (pool->byteMap[i] & 0x7F);
+        void* obj = g_getPoolObj(handle);
+        if (obj) outLive.insert(obj);
+    }
+    return true;
+}
+
+static bool IsTrackedEntityLive(void* ent,
+                                int32_t expectedModelId,
+                                const Vec3& expectedPos,
+                                const std::unordered_set<void*>* livePool,
+                                bool poolValid) {
+    if (!ent) return false;
+    const auto addr = reinterpret_cast<uintptr_t>(ent);
+    if (addr < 0x10000) return false;
+    if (poolValid && livePool && livePool->find(ent) == livePool->end()) {
+        return false;
+    }
+    int32_t curModel = 0;
+    Vec3 curPos {};
+    bool isBld = false;
+    if (!ReadEntityInfoSafe(ent, curModel, curPos, isBld)) {
+        return false;
+    }
+    if (expectedModelId > 0 && curModel != expectedModelId) {
+        return false;
+    }
+    const float dx = curPos.x - expectedPos.x;
+    const float dy = curPos.y - expectedPos.y;
+    const float dz = curPos.z - expectedPos.z;
+    if (dx * dx + dy * dy + dz * dz > 2.5f * 2.5f) {
+        return false;
+    }
+    return true;
+}
+
 static void ResolveScaledObjectCollisionsOnGameThread(void* playerPed) {
     if (!playerPed || g_scaledColliders.empty()) return;
     const auto pedBase = reinterpret_cast<uintptr_t>(playerPed);
@@ -523,10 +582,18 @@ static void ResolveScaledObjectCollisionsOnGameThread(void* playerPed) {
     constexpr float kPedTop = 0.80f;
     bool moved = false;
 
-    for (auto& kv : g_scaledColliders) {
-        void* ent = kv.first;
-        const ScaledObjectInfo& info = kv.second;
+    std::unordered_set<void*> livePool;
+    const bool poolValid = CollectLiveObjectPool(livePool);
+
+    for (auto it = g_scaledColliders.begin(); it != g_scaledColliders.end(); ) {
+        void* ent = it->first;
+        const ScaledObjectInfo& info = it->second;
+        ++it;
         if (!ent || !info.isScaled) continue;
+        if (poolValid && !IsTrackedEntityLive(ent, info.modelId, info.pos, &livePool, poolValid)) {
+            g_scaledColliders.erase(ent);
+            continue;
+        }
 
         // Re-keep RwFrame scale alive in case game physics refreshed RwMatrix.
         ApplyRwFrameScaleOnGameThread(ent, info.pos, info.rot, info.scaleVec);
@@ -600,17 +667,42 @@ static void ResolveScaledObjectCollisionsOnGameThread(void* playerPed) {
     }
 }
 
-static void DespawnEntityOnGameThread(void* ent) {
+static void DespawnEntityOnGameThread(void* ent,
+                                      bool verifyPool = false,
+                                      int32_t expectedModelId = 0,
+                                      const Vec3* expectedPos = nullptr,
+                                      const std::unordered_set<void*>* prebuiltPool = nullptr,
+                                      bool prebuiltPoolValid = false) {
     if (!ent) return;
     g_scaledColliders.erase(ent);
     if (!g_worldRemove) {
         WriteLog("WARN: cannot despawn owned object %p because CWorld::Remove is unavailable.", ent);
         return;
     }
-    // Only used for entities created by this plugin.
+    if (verifyPool) {
+        std::unordered_set<void*> localPool;
+        const std::unordered_set<void*>* poolPtr = prebuiltPool;
+        bool poolValid = prebuiltPoolValid;
+        if (!poolPtr) {
+            poolValid = CollectLiveObjectPool(localPool);
+            poolPtr = &localPool;
+        }
+        const Vec3 refPos = expectedPos ? *expectedPos : Vec3{};
+        const bool ok = expectedPos
+                            ? IsTrackedEntityLive(ent, expectedModelId, refPos, poolPtr, poolValid)
+                            : (!poolValid || poolPtr->find(ent) != poolPtr->end());
+        if (!ok) {
+            if (g_staleSkipLogCount < 16) {
+                ++g_staleSkipLogCount;
+                WriteLog("SKIP despawn stale/recycled entity %p (expectedModel=%d).", ent, expectedModelId);
+            }
+            return;
+        }
+    }
+    // Only used for verified live entities created by this plugin.
     g_worldRemove(ent);
     auto** vtable = *reinterpret_cast<void***>(ent);
-    if (vtable && vtable[1]) {
+    if (vtable && reinterpret_cast<uintptr_t>(vtable) >= 0x10000 && vtable[1]) {
         reinterpret_cast<EntityDeleteFn>(vtable[1])(ent);
     } else {
         WriteLog("WARN: CObject deleting destructor unavailable for entity %p.", ent);
@@ -704,77 +796,149 @@ static void ProcessMapCommandsOnGameThread() {
         cmds.swap(g_mapCmdQueue);
     }
 
+    std::unordered_set<void*> livePool;
+    const bool poolValid = CollectLiveObjectPool(livePool);
+
     for (const MapCmd& cmd : cmds) {
         std::string status;
         switch (cmd.type) {
             case MapCmdType::SpawnPreview: {
                 if (g_previewEntity) {
-                    DespawnEntityOnGameThread(g_previewEntity);
+                    DespawnEntityOnGameThread(g_previewEntity, true, g_previewModelId, &g_previewPos, &livePool, poolValid);
+                    livePool.erase(g_previewEntity);
                     g_previewEntity = nullptr;
                 }
                 g_previewEntity = SpawnObjectOnGameThread(cmd.data, status);
+                g_previewModelId = cmd.data.modelId;
+                g_previewPos = cmd.data.pos;
+                if (g_previewEntity) livePool.insert(g_previewEntity);
                 std::lock_guard<std::mutex> slock(g_stateMutex);
                 g_state.mapStatus = status;
                 break;
             }
             case MapCmdType::DespawnPreview: {
                 if (g_previewEntity) {
-                    DespawnEntityOnGameThread(g_previewEntity);
+                    DespawnEntityOnGameThread(g_previewEntity, true, g_previewModelId, &g_previewPos, &livePool, poolValid);
+                    livePool.erase(g_previewEntity);
                     g_previewEntity = nullptr;
+                    g_previewModelId = 0;
                 }
                 break;
             }
             case MapCmdType::ApplyPreviewTransform: {
-                if (g_previewEntity) {
+                if (g_previewEntity && IsTrackedEntityLive(g_previewEntity, g_previewModelId, g_previewPos, &livePool, poolValid)) {
                     ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
+                    g_previewPos = cmd.data.pos;
+                } else if (g_previewEntity) {
+                    g_scaledColliders.erase(g_previewEntity);
+                    g_previewEntity = SpawnObjectOnGameThread(cmd.data, status);
+                    g_previewModelId = cmd.data.modelId;
+                    g_previewPos = cmd.data.pos;
+                    if (g_previewEntity) livePool.insert(g_previewEntity);
                 }
                 break;
             }
             case MapCmdType::CommitPreviewToId: {
-                if (g_previewEntity) {
+                if (cmd.mapId != 0) g_loadedMapIds.insert(cmd.mapId);
+                if (g_previewEntity && IsTrackedEntityLive(g_previewEntity, g_previewModelId, g_previewPos, &livePool, poolValid)) {
                     ApplyEntityTransformOnGameThread(g_previewEntity, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
-                    g_spawnedMapObjs[cmd.objId] = g_previewEntity;
+                    g_spawnedMapObjs[cmd.objId] = { g_previewEntity, cmd.mapId, cmd.data.modelId, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec };
                     g_previewEntity = nullptr;
+                    g_previewModelId = 0;
                 } else {
+                    if (g_previewEntity) {
+                        g_scaledColliders.erase(g_previewEntity);
+                        g_previewEntity = nullptr;
+                        g_previewModelId = 0;
+                    }
                     void* ent = SpawnObjectOnGameThread(cmd.data, status);
-                    if (ent) g_spawnedMapObjs[cmd.objId] = ent;
+                    if (ent) {
+                        livePool.insert(ent);
+                        g_spawnedMapObjs[cmd.objId] = { ent, cmd.mapId, cmd.data.modelId, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec };
+                    }
                 }
                 break;
             }
             case MapCmdType::BeginEditPlaced:
             case MapCmdType::ApplyEditTransform:
             case MapCmdType::CancelEditPlaced: {
+                if (cmd.mapId != 0) g_loadedMapIds.insert(cmd.mapId);
                 auto it = g_spawnedMapObjs.find(cmd.objId);
-                if (it != g_spawnedMapObjs.end() && it->second) {
-                    ApplyEntityTransformOnGameThread(it->second, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
+                if (it != g_spawnedMapObjs.end() && it->second.ent &&
+                    IsTrackedEntityLive(it->second.ent, it->second.modelId, it->second.pos, &livePool, poolValid)) {
+                    ApplyEntityTransformOnGameThread(it->second.ent, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
+                    it->second.pos = cmd.data.pos;
+                    it->second.rot = cmd.data.rot;
+                    it->second.scaleVec = cmd.data.scaleVec;
+                    it->second.modelId = cmd.data.modelId;
+                } else {
+                    // Entity was freed/recycled by GTA SA; respawn cleanly in-place.
+                    if (it != g_spawnedMapObjs.end() && it->second.ent) {
+                        g_scaledColliders.erase(it->second.ent);
+                    }
+                    void* ent = SpawnObjectOnGameThread(cmd.data, status);
+                    if (ent) {
+                        livePool.insert(ent);
+                        g_spawnedMapObjs[cmd.objId] = { ent, cmd.mapId, cmd.data.modelId, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec };
+                    }
                 }
                 break;
             }
             case MapCmdType::SpawnPlaced: {
+                if (cmd.mapId != 0) g_loadedMapIds.insert(cmd.mapId);
                 auto it = g_spawnedMapObjs.find(cmd.objId);
-                if (it != g_spawnedMapObjs.end() && it->second) {
-                    DespawnEntityOnGameThread(it->second);
+                if (it != g_spawnedMapObjs.end()) {
+                    if (it->second.ent) {
+                        DespawnEntityOnGameThread(it->second.ent, true, it->second.modelId, &it->second.pos, &livePool, poolValid);
+                        livePool.erase(it->second.ent);
+                    }
                     g_spawnedMapObjs.erase(it);
                 }
                 void* ent = SpawnObjectOnGameThread(cmd.data, status);
                 if (ent) {
-                    g_spawnedMapObjs[cmd.objId] = ent;
+                    livePool.insert(ent);
+                    g_spawnedMapObjs[cmd.objId] = { ent, cmd.mapId, cmd.data.modelId, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec };
                 }
                 break;
             }
             case MapCmdType::DespawnPlaced: {
                 auto it = g_spawnedMapObjs.find(cmd.objId);
                 if (it != g_spawnedMapObjs.end()) {
-                    DespawnEntityOnGameThread(it->second);
+                    if (it->second.ent) {
+                        DespawnEntityOnGameThread(it->second.ent, true, it->second.modelId, &it->second.pos, &livePool, poolValid);
+                        livePool.erase(it->second.ent);
+                    }
                     g_spawnedMapObjs.erase(it);
                 }
                 break;
             }
             case MapCmdType::DespawnMap: {
-                // Handled per object ID before map removal in callback
+                g_loadedMapIds.erase(cmd.mapId);
+                size_t removedLive = 0;
+                size_t skippedStale = 0;
+                for (auto it = g_spawnedMapObjs.begin(); it != g_spawnedMapObjs.end(); ) {
+                    if (it->second.mapId == cmd.mapId) {
+                        if (it->second.ent) {
+                            if (IsTrackedEntityLive(it->second.ent, it->second.modelId, it->second.pos, &livePool, poolValid)) {
+                                DespawnEntityOnGameThread(it->second.ent, false);
+                                livePool.erase(it->second.ent);
+                                ++removedLive;
+                            } else {
+                                g_scaledColliders.erase(it->second.ent);
+                                ++skippedStale;
+                            }
+                        }
+                        it = g_spawnedMapObjs.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                WriteLog("DespawnMap #%llu complete (removedLive=%zu, skippedStale=%zu).",
+                         static_cast<unsigned long long>(cmd.mapId), removedLive, skippedStale);
                 break;
             }
             case MapCmdType::SpawnMap: {
+                g_loadedMapIds.insert(cmd.mapId);
                 std::vector<PlacedObject> mapObjs;
                 {
                     std::lock_guard<std::mutex> slock(g_stateMutex);
@@ -787,10 +951,18 @@ static void ProcessMapCommandsOnGameThread() {
                 }
                 size_t okCount = 0;
                 for (const PlacedObject& o : mapObjs) {
-                    if (g_spawnedMapObjs.count(o.id)) continue;
+                    auto existing = g_spawnedMapObjs.find(o.id);
+                    if (existing != g_spawnedMapObjs.end() && existing->second.ent &&
+                        IsTrackedEntityLive(existing->second.ent, existing->second.modelId, existing->second.pos, &livePool, poolValid)) {
+                        continue;
+                    }
+                    if (existing != g_spawnedMapObjs.end() && existing->second.ent) {
+                        g_scaledColliders.erase(existing->second.ent);
+                    }
                     void* ent = SpawnObjectOnGameThread(o, status);
                     if (ent) {
-                        g_spawnedMapObjs[o.id] = ent;
+                        livePool.insert(ent);
+                        g_spawnedMapObjs[o.id] = { ent, cmd.mapId, o.modelId, o.pos, o.rot, o.scaleVec };
                         ++okCount;
                     }
                 }
@@ -801,21 +973,32 @@ static void ProcessMapCommandsOnGameThread() {
                 break;
             }
             case MapCmdType::SpawnAllSavedMaps: {
-                std::vector<PlacedObject> allObjs;
+                std::vector<std::pair<uint64_t, PlacedObject>> allObjs;
                 {
                     std::lock_guard<std::mutex> slock(g_stateMutex);
                     for (const MapProject& m : g_state.maps) {
+                        g_loadedMapIds.insert(m.id);
                         for (const PlacedObject& o : m.objects) {
-                            allObjs.push_back(o);
+                            allObjs.push_back({ m.id, o });
                         }
                     }
                 }
                 size_t okCount = 0;
-                for (const PlacedObject& o : allObjs) {
-                    if (g_spawnedMapObjs.count(o.id)) continue;
+                for (const auto& pair : allObjs) {
+                    const uint64_t mapId = pair.first;
+                    const PlacedObject& o = pair.second;
+                    auto existing = g_spawnedMapObjs.find(o.id);
+                    if (existing != g_spawnedMapObjs.end() && existing->second.ent &&
+                        IsTrackedEntityLive(existing->second.ent, existing->second.modelId, existing->second.pos, &livePool, poolValid)) {
+                        continue;
+                    }
+                    if (existing != g_spawnedMapObjs.end() && existing->second.ent) {
+                        g_scaledColliders.erase(existing->second.ent);
+                    }
                     void* ent = SpawnObjectOnGameThread(o, status);
                     if (ent) {
-                        g_spawnedMapObjs[o.id] = ent;
+                        livePool.insert(ent);
+                        g_spawnedMapObjs[o.id] = { ent, mapId, o.modelId, o.pos, o.rot, o.scaleVec };
                         ++okCount;
                     }
                 }
@@ -827,6 +1010,82 @@ static void ProcessMapCommandsOnGameThread() {
             default:
                 break;
         }
+    }
+}
+
+static void MaintainActiveMapObjectsOnGameThread(const Vec3& playerPos, int64_t nowMs) {
+    if (nowMs - g_lastMapMaintainMs < 500) return;
+    g_lastMapMaintainMs = nowMs;
+
+    if (g_spawnedMapObjs.empty() && g_loadedMapIds.empty() && g_scaledColliders.empty()) return;
+
+    std::unordered_set<void*> livePool;
+    const bool poolValid = CollectLiveObjectPool(livePool);
+
+    // 1. Prune dead/recycled entries from g_scaledColliders.
+    if (poolValid) {
+        for (auto it = g_scaledColliders.begin(); it != g_scaledColliders.end(); ) {
+            if (!IsTrackedEntityLive(it->first, it->second.modelId, it->second.pos, &livePool, poolValid)) {
+                it = g_scaledColliders.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    // 2. Mark any spawned map object freed/recycled by GTA SA streaming as missing (ent = nullptr).
+    if (poolValid) {
+        for (auto& kv : g_spawnedMapObjs) {
+            SpawnedMapObj& entry = kv.second;
+            if (entry.ent && !IsTrackedEntityLive(entry.ent, entry.modelId, entry.pos, &livePool, poolValid)) {
+                g_scaledColliders.erase(entry.ent);
+                entry.ent = nullptr;
+            }
+        }
+    }
+
+    // 3. Auto-respawn missing objects of currently loaded maps when player is within 220m.
+    if (g_loadedMapIds.empty()) return;
+
+    std::vector<std::pair<uint64_t, PlacedObject>> candidateObjs;
+    {
+        std::lock_guard<std::mutex> slock(g_stateMutex);
+        for (const MapProject& m : g_state.maps) {
+            if (g_loadedMapIds.find(m.id) == g_loadedMapIds.end()) continue;
+            for (const PlacedObject& o : m.objects) {
+                candidateObjs.push_back({ m.id, o });
+            }
+        }
+    }
+
+    constexpr float kRespawnRadiusSq = 220.0f * 220.0f;
+    constexpr size_t kMaxRespawnPerTick = 12;
+    size_t respawned = 0;
+    std::string status;
+
+    for (const auto& pair : candidateObjs) {
+        if (respawned >= kMaxRespawnPerTick) break;
+        const uint64_t mapId = pair.first;
+        const PlacedObject& o = pair.second;
+
+        auto it = g_spawnedMapObjs.find(o.id);
+        if (it != g_spawnedMapObjs.end() && it->second.ent != nullptr) continue;
+
+        const float dx = o.pos.x - playerPos.x;
+        const float dy = o.pos.y - playerPos.y;
+        const float dz = o.pos.z - playerPos.z;
+        if (dx * dx + dy * dy + dz * dz > kRespawnRadiusSq) continue;
+
+        void* ent = SpawnObjectOnGameThread(o, status);
+        if (ent) {
+            livePool.insert(ent);
+            g_spawnedMapObjs[o.id] = { ent, mapId, o.modelId, o.pos, o.rot, o.scaleVec };
+            ++respawned;
+        }
+    }
+
+    if (respawned > 0) {
+        WriteLog("MaintainActiveMapObjects respawned %zu streamed-out object(s).", respawned);
     }
 }
 
@@ -1531,9 +1790,7 @@ static void SetupCallbacks() {
     g_callbacks.onUnloadActiveMap = [findActiveMapMut]() {
         MapProject* active = findActiveMapMut();
         if (active) {
-            for (const PlacedObject& o : active->objects) {
-                EnqueueMapCmd({ MapCmdType::DespawnPlaced, o.id, active->id, {} });
-            }
+            EnqueueMapCmd({ MapCmdType::DespawnMap, 0, active->id, {} });
             WriteLog("Unloaded active map '%s' (%zu objects) and returned to list.",
                      active->name.c_str(), active->objects.size());
         }
@@ -1550,9 +1807,7 @@ static void SetupCallbacks() {
         for (const MapProject& m : g_state.maps) {
             if (m.id == mapId) {
                 deletedName = m.name;
-                for (const PlacedObject& o : m.objects) {
-                    EnqueueMapCmd({ MapCmdType::DespawnPlaced, o.id, mapId, {} });
-                }
+                EnqueueMapCmd({ MapCmdType::DespawnMap, 0, mapId, {} });
                 break;
             }
         }
@@ -1983,6 +2238,9 @@ static void HookedGameProcess() {
 
     RefreshRegisteredCatalogsOnGameThread();
     ProcessMapCommandsOnGameThread();
+    if (g_findPlayerCoors) {
+        MaintainActiveMapObjectsOnGameThread(g_findPlayerCoors(-1), now);
+    }
     if (g_findPlayerPed) {
         ResolveScaledObjectCollisionsOnGameThread(g_findPlayerPed(-1));
     }
@@ -2202,7 +2460,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.6.4 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.6.5 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
