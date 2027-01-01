@@ -100,7 +100,11 @@ struct PlacedObject {
     std::string category = "SAMP";
     Vec3 pos {};
     Vec3 rot {};       // degrees (X, Y, Z)
-    float scale = 1.0f;
+    float scale = 1.0f; // legacy uniform scale for old JSON
+    Vec3 scale3 { 1.0f, 1.0f, 1.0f };
+    float moveStep = 0.25f;
+    float sizeStep = 0.05f;
+    float rotateStep = 5.0f;
 };
 
 struct MapProject {
