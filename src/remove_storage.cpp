@@ -133,71 +133,67 @@ static bool WriteFileAtomic(const std::string& path, const std::string& content,
     return true;
 }
 
-} // namespace
-
-std::string MakeRemovedJsonPath(const std::string& dataRoot) {
-    if (dataRoot.empty()) return "removed.json";
-    return dataRoot + "/removed.json";
-}
-
-std::string MakeMapsJsonPath(const std::string& dataRoot) {
-    if (dataRoot.empty()) return "maps.json";
-    return dataRoot + "/maps.json";
-}
-
-bool SaveRulesAtomic(const std::string& dataRoot,
-                     const std::vector<RemoveRule>& rules,
-                     std::string* outError) {
-    std::ostringstream oss;
-    oss << "{\n  \"version\": 1,\n  \"rules\": [\n";
-    for (size_t i = 0; i < rules.size(); ++i) {
-        const RemoveRule& r = rules[i];
-        oss << "    {\n";
-        oss << "      \"id\": " << r.id << ",\n";
-        oss << "      \"model_id\": " << r.modelId << ",\n";
-        oss << "      \"x\": " << r.pos.x << ",\n";
-        oss << "      \"y\": " << r.pos.y << ",\n";
-        oss << "      \"z\": " << r.pos.z << ",\n";
-        oss << "      \"radius\": " << r.radius << ",\n";
-        oss << "      \"label\": \"" << EscapeJson(r.label) << "\",\n";
-        oss << "      \"enabled\": " << (r.enabled ? "true" : "false") << "\n";
-        oss << "    }" << (i + 1 < rules.size() ? "," : "") << "\n";
-    }
-    oss << "  ]\n}\n";
-    return WriteFileAtomic(MakeRemovedJsonPath(dataRoot), oss.str(), outError);
-}
-
-bool LoadRulesFromJson(const std::string& dataRoot,
-                       std::vector<RemoveRule>& outRules,
-                       uint64_t* outNextId,
-                       std::string* outError) {
-    const std::string path = MakeRemovedJsonPath(dataRoot);
+static std::string ReadFileAll(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-        outRules.clear();
-        if (outNextId) *outNextId = 1;
-        if (outError) *outError = "removed.json belum ada (mulai kosong).";
-        return false;
-    }
-
+    if (!f) return {};
     std::string content;
     char buf[1024];
     while (size_t n = std::fread(buf, 1, sizeof(buf), f)) {
         content.append(buf, n);
     }
     std::fclose(f);
+    return content;
+}
 
-    outRules.clear();
-    uint64_t maxId = 0;
+static void AppendRulesJson(std::ostringstream& oss, const std::vector<RemoveRule>& rules, const char* indent) {
+    for (size_t i = 0; i < rules.size(); ++i) {
+        const RemoveRule& r = rules[i];
+        oss << indent << "  {\n";
+        oss << indent << "    \"id\": " << r.id << ",\n";
+        oss << indent << "    \"model_id\": " << r.modelId << ",\n";
+        oss << indent << "    \"x\": " << r.pos.x << ",\n";
+        oss << indent << "    \"y\": " << r.pos.y << ",\n";
+        oss << indent << "    \"z\": " << r.pos.z << ",\n";
+        oss << indent << "    \"radius\": " << r.radius << ",\n";
+        oss << indent << "    \"label\": \"" << EscapeJson(r.label) << "\",\n";
+        oss << indent << "    \"enabled\": " << (r.enabled ? "true" : "false") << "\n";
+        oss << indent << "  }" << (i + 1 < rules.size() ? "," : "") << "\n";
+    }
+}
 
-    const size_t rulesPos = content.find("\"rules\"");
-    size_t cursor = (rulesPos != std::string::npos) ? rulesPos : 0;
+static void AppendObjectsJson(std::ostringstream& oss, const std::vector<PlacedObject>& objects, const char* indent) {
+    for (size_t j = 0; j < objects.size(); ++j) {
+        const PlacedObject& o = objects[j];
+        oss << indent << "  {\n";
+        oss << indent << "    \"id\": " << o.id << ",\n";
+        oss << indent << "    \"model_id\": " << o.modelId << ",\n";
+        oss << indent << "    \"name\": \"" << EscapeJson(o.name) << "\",\n";
+        oss << indent << "    \"category\": \"" << EscapeJson(o.category) << "\",\n";
+        oss << indent << "    \"x\": " << o.pos.x << ",\n";
+        oss << indent << "    \"y\": " << o.pos.y << ",\n";
+        oss << indent << "    \"z\": " << o.pos.z << ",\n";
+        oss << indent << "    \"rx\": " << o.rot.x << ",\n";
+        oss << indent << "    \"ry\": " << o.rot.y << ",\n";
+        oss << indent << "    \"rz\": " << o.rot.z << ",\n";
+        oss << indent << "    \"scale\": " << o.scale << "\n";
+        oss << indent << "  }" << (j + 1 < objects.size() ? "," : "") << "\n";
+    }
+}
 
-    while (true) {
+static bool ParseRulesArray(const std::string& content, std::vector<RemoveRule>& outRules, uint64_t& maxRuleId) {
+    const size_t rulesKey = content.find("\"rules\"");
+    if (rulesKey == std::string::npos) return false;
+    const size_t arrOpen = content.find('[', rulesKey);
+    if (arrOpen == std::string::npos) return false;
+    const size_t arrClose = FindMatchingBrace(content, arrOpen, '[', ']');
+    if (arrClose == std::string::npos) return false;
+
+    size_t cursor = arrOpen + 1;
+    while (cursor < arrClose) {
         const size_t openBrace = content.find('{', cursor);
-        if (openBrace == std::string::npos) break;
+        if (openBrace == std::string::npos || openBrace >= arrClose) break;
         const size_t closeBrace = FindMatchingBrace(content, openBrace, '{', '}');
-        if (closeBrace == std::string::npos) break;
+        if (closeBrace == std::string::npos || closeBrace > arrClose) break;
 
         const std::string obj = content.substr(openBrace, closeBrace - openBrace + 1);
         cursor = closeBrace + 1;
@@ -208,8 +204,8 @@ bool LoadRulesFromJson(const std::string& dataRoot,
         RemoveRule r;
         double idVal = 0.0, xVal = 0.0, yVal = 0.0, zVal = 0.0, radVal = 15.0;
         if (ExtractNumber(obj, "id", idVal) && idVal > 0.0) r.id = static_cast<uint64_t>(idVal);
-        else r.id = maxId + 1;
-        if (r.id > maxId) maxId = r.id;
+        else r.id = maxRuleId + 1;
+        if (r.id > maxRuleId) maxRuleId = r.id;
 
         r.modelId = static_cast<int32_t>(modelVal);
         ExtractNumber(obj, "x", xVal);
@@ -222,145 +218,193 @@ bool LoadRulesFromJson(const std::string& dataRoot,
         ExtractBool(obj, "enabled", r.enabled);
         outRules.push_back(r);
     }
-
-    if (outNextId) *outNextId = maxId + 1;
     return true;
+}
+
+} // namespace
+
+std::string SanitizeMapFileName(const std::string& mapName) {
+    std::string out;
+    out.reserve(mapName.size());
+    for (unsigned char ch : mapName) {
+        if (ch < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+            ch == '?' || ch == '\"' || ch == '<' || ch == '>' || ch == '|') {
+            out.push_back('_');
+        } else {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    while (!out.empty() && (out.front() == ' ' || out.front() == '.')) out.erase(out.begin());
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+    if (out.empty()) out = "map";
+    return out;
+}
+
+std::string MakeMapsJsonPath(const std::string& dataRoot) {
+    if (dataRoot.empty()) return "maps.json";
+    return dataRoot + "/maps.json";
+}
+
+std::string MakeMapFilePath(const std::string& dataRoot, const std::string& mapName) {
+    const std::string fileName = SanitizeMapFileName(mapName) + ".json";
+    if (dataRoot.empty()) return fileName;
+    return dataRoot + "/" + fileName;
 }
 
 bool SaveMapsAtomic(const std::string& dataRoot,
                     const std::vector<MapProject>& maps,
+                    const std::vector<RemoveRule>& rules,
                     std::string* outError) {
     std::ostringstream oss;
-    oss << "{\n  \"version\": 1,\n  \"maps\": [\n";
+    oss << "{\n  \"version\": 2,\n  \"maps\": [\n";
     for (size_t i = 0; i < maps.size(); ++i) {
         const MapProject& m = maps[i];
         oss << "    {\n";
         oss << "      \"id\": " << m.id << ",\n";
         oss << "      \"name\": \"" << EscapeJson(m.name) << "\",\n";
         oss << "      \"objects\": [\n";
-        for (size_t j = 0; j < m.objects.size(); ++j) {
-            const PlacedObject& o = m.objects[j];
-            oss << "        {\n";
-            oss << "          \"id\": " << o.id << ",\n";
-            oss << "          \"model_id\": " << o.modelId << ",\n";
-            oss << "          \"name\": \"" << EscapeJson(o.name) << "\",\n";
-            oss << "          \"category\": \"" << EscapeJson(o.category) << "\",\n";
-            oss << "          \"x\": " << o.pos.x << ",\n";
-            oss << "          \"y\": " << o.pos.y << ",\n";
-            oss << "          \"z\": " << o.pos.z << ",\n";
-            oss << "          \"rx\": " << o.rot.x << ",\n";
-            oss << "          \"ry\": " << o.rot.y << ",\n";
-            oss << "          \"rz\": " << o.rot.z << ",\n";
-            oss << "          \"scale\": " << o.scale << "\n";
-            oss << "        }" << (j + 1 < m.objects.size() ? "," : "") << "\n";
-        }
+        AppendObjectsJson(oss, m.objects, "      ");
         oss << "      ]\n";
         oss << "    }" << (i + 1 < maps.size() ? "," : "") << "\n";
     }
+    oss << "  ],\n  \"rules\": [\n";
+    AppendRulesJson(oss, rules, "  ");
     oss << "  ]\n}\n";
     return WriteFileAtomic(MakeMapsJsonPath(dataRoot), oss.str(), outError);
 }
 
+bool SaveMapFileAtomic(const std::string& dataRoot,
+                       const MapProject& map,
+                       const std::vector<RemoveRule>& rules,
+                       std::string* outError) {
+    std::ostringstream oss;
+    oss << "{\n";
+    oss << "  \"version\": 2,\n";
+    oss << "  \"id\": " << map.id << ",\n";
+    oss << "  \"name\": \"" << EscapeJson(map.name) << "\",\n";
+    oss << "  \"objects\": [\n";
+    AppendObjectsJson(oss, map.objects, "  ");
+    oss << "  ],\n";
+    oss << "  \"rules\": [\n";
+    AppendRulesJson(oss, rules, "  ");
+    oss << "  ]\n";
+    oss << "}\n";
+    return WriteFileAtomic(MakeMapFilePath(dataRoot, map.name), oss.str(), outError);
+}
+
+bool DeleteMapFile(const std::string& dataRoot, const std::string& mapName) {
+    const std::string path = MakeMapFilePath(dataRoot, mapName);
+    return std::remove(path.c_str()) == 0;
+}
+
 bool LoadMapsFromJson(const std::string& dataRoot,
                       std::vector<MapProject>& outMaps,
+                      std::vector<RemoveRule>& outRules,
                       uint64_t* outNextMapId,
                       uint64_t* outNextObjId,
+                      uint64_t* outNextRuleId,
                       std::string* outError) {
-    const std::string path = MakeMapsJsonPath(dataRoot);
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-        outMaps.clear();
-        if (outNextMapId) *outNextMapId = 1;
-        if (outNextObjId) *outNextObjId = 1;
-        if (outError) *outError = "maps.json belum ada.";
-        return false;
-    }
-
-    std::string content;
-    char buf[1024];
-    while (size_t n = std::fread(buf, 1, sizeof(buf), f)) {
-        content.append(buf, n);
-    }
-    std::fclose(f);
-
     outMaps.clear();
+    outRules.clear();
     uint64_t maxMapId = 0;
     uint64_t maxObjId = 0;
+    uint64_t maxRuleId = 0;
 
-    const size_t mapsKey = content.find("\"maps\"");
-    if (mapsKey == std::string::npos) {
-        if (outNextMapId) *outNextMapId = 1;
-        if (outNextObjId) *outNextObjId = 1;
-        return true;
-    }
-    const size_t mapsArrOpen = content.find('[', mapsKey);
-    if (mapsArrOpen == std::string::npos) return false;
-    const size_t mapsArrClose = FindMatchingBrace(content, mapsArrOpen, '[', ']');
-    if (mapsArrClose == std::string::npos) return false;
+    const std::string mapsContent = ReadFileAll(MakeMapsJsonPath(dataRoot));
+    bool hasRulesSection = false;
 
-    size_t mapCursor = mapsArrOpen + 1;
-    while (mapCursor < mapsArrClose) {
-        const size_t mOpen = content.find('{', mapCursor);
-        if (mOpen == std::string::npos || mOpen >= mapsArrClose) break;
-        const size_t mClose = FindMatchingBrace(content, mOpen, '{', '}');
-        if (mClose == std::string::npos || mClose > mapsArrClose) break;
-        mapCursor = mClose + 1;
+    if (!mapsContent.empty()) {
+        const size_t mapsKey = mapsContent.find("\"maps\"");
+        if (mapsKey != std::string::npos) {
+            const size_t mapsArrOpen = mapsContent.find('[', mapsKey);
+            const size_t mapsArrClose = (mapsArrOpen != std::string::npos)
+                ? FindMatchingBrace(mapsContent, mapsArrOpen, '[', ']')
+                : std::string::npos;
+            if (mapsArrOpen != std::string::npos && mapsArrClose != std::string::npos) {
+                size_t mapCursor = mapsArrOpen + 1;
+                while (mapCursor < mapsArrClose) {
+                    const size_t mOpen = mapsContent.find('{', mapCursor);
+                    if (mOpen == std::string::npos || mOpen >= mapsArrClose) break;
+                    const size_t mClose = FindMatchingBrace(mapsContent, mOpen, '{', '}');
+                    if (mClose == std::string::npos || mClose > mapsArrClose) break;
+                    mapCursor = mClose + 1;
 
-        const std::string mapJson = content.substr(mOpen, mClose - mOpen + 1);
-        MapProject m;
-        double mid = 0.0;
-        if (ExtractNumber(mapJson, "id", mid) && mid > 0.0) m.id = static_cast<uint64_t>(mid);
-        else m.id = maxMapId + 1;
-        if (m.id > maxMapId) maxMapId = m.id;
-        ExtractString(mapJson, "name", m.name);
-        if (m.name.empty()) m.name = "Map " + std::to_string(m.id);
+                    const std::string mapJson = mapsContent.substr(mOpen, mClose - mOpen + 1);
+                    MapProject m;
+                    double mid = 0.0;
+                    if (ExtractNumber(mapJson, "id", mid) && mid > 0.0) m.id = static_cast<uint64_t>(mid);
+                    else m.id = maxMapId + 1;
+                    if (m.id > maxMapId) maxMapId = m.id;
+                    ExtractString(mapJson, "name", m.name);
+                    if (m.name.empty()) m.name = "Map " + std::to_string(m.id);
 
-        const size_t objKey = mapJson.find("\"objects\"");
-        if (objKey != std::string::npos) {
-            const size_t oArrOpen = mapJson.find('[', objKey);
-            const size_t oArrClose = (oArrOpen != std::string::npos) ? FindMatchingBrace(mapJson, oArrOpen, '[', ']') : std::string::npos;
-            if (oArrOpen != std::string::npos && oArrClose != std::string::npos) {
-                size_t objCursor = oArrOpen + 1;
-                while (objCursor < oArrClose) {
-                    const size_t oOpen = mapJson.find('{', objCursor);
-                    if (oOpen == std::string::npos || oOpen >= oArrClose) break;
-                    const size_t oClose = FindMatchingBrace(mapJson, oOpen, '{', '}');
-                    if (oClose == std::string::npos || oClose > oArrClose) break;
-                    objCursor = oClose + 1;
+                    const size_t objKey = mapJson.find("\"objects\"");
+                    if (objKey != std::string::npos) {
+                        const size_t oArrOpen = mapJson.find('[', objKey);
+                        const size_t oArrClose = (oArrOpen != std::string::npos)
+                            ? FindMatchingBrace(mapJson, oArrOpen, '[', ']')
+                            : std::string::npos;
+                        if (oArrOpen != std::string::npos && oArrClose != std::string::npos) {
+                            size_t objCursor = oArrOpen + 1;
+                            while (objCursor < oArrClose) {
+                                const size_t oOpen = mapJson.find('{', objCursor);
+                                if (oOpen == std::string::npos || oOpen >= oArrClose) break;
+                                const size_t oClose = FindMatchingBrace(mapJson, oOpen, '{', '}');
+                                if (oClose == std::string::npos || oClose > oArrClose) break;
+                                objCursor = oClose + 1;
 
-                    const std::string objJson = mapJson.substr(oOpen, oClose - oOpen + 1);
-                    double modelVal = 0.0;
-                    if (!ExtractNumber(objJson, "model_id", modelVal)) continue;
+                                const std::string objJson = mapJson.substr(oOpen, oClose - oOpen + 1);
+                                double modelVal = 0.0;
+                                if (!ExtractNumber(objJson, "model_id", modelVal)) continue;
 
-                    PlacedObject po;
-                    double oid = 0.0, x = 0.0, y = 0.0, z = 0.0, rx = 0.0, ry = 0.0, rz = 0.0, sc = 1.0;
-                    if (ExtractNumber(objJson, "id", oid) && oid > 0.0) po.id = static_cast<uint64_t>(oid);
-                    else po.id = maxObjId + 1;
-                    if (po.id > maxObjId) maxObjId = po.id;
+                                PlacedObject po;
+                                double oid = 0.0, x = 0.0, y = 0.0, z = 0.0, rx = 0.0, ry = 0.0, rz = 0.0, sc = 1.0;
+                                if (ExtractNumber(objJson, "id", oid) && oid > 0.0) po.id = static_cast<uint64_t>(oid);
+                                else po.id = maxObjId + 1;
+                                if (po.id > maxObjId) maxObjId = po.id;
 
-                    po.modelId = static_cast<int32_t>(modelVal);
-                    ExtractString(objJson, "name", po.name);
-                    ExtractString(objJson, "category", po.category);
-                    if (po.category.empty()) po.category = "SAMP";
-                    ExtractNumber(objJson, "x", x);
-                    ExtractNumber(objJson, "y", y);
-                    ExtractNumber(objJson, "z", z);
-                    ExtractNumber(objJson, "rx", rx);
-                    ExtractNumber(objJson, "ry", ry);
-                    ExtractNumber(objJson, "rz", rz);
-                    ExtractNumber(objJson, "scale", sc);
-                    po.pos = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
-                    po.rot = { static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz) };
-                    po.scale = (sc >= 0.05 && sc <= 10.0) ? static_cast<float>(sc) : 1.0f;
-                    m.objects.push_back(po);
+                                po.modelId = static_cast<int32_t>(modelVal);
+                                ExtractString(objJson, "name", po.name);
+                                ExtractString(objJson, "category", po.category);
+                                if (po.category.empty()) po.category = "SAMP";
+                                ExtractNumber(objJson, "x", x);
+                                ExtractNumber(objJson, "y", y);
+                                ExtractNumber(objJson, "z", z);
+                                ExtractNumber(objJson, "rx", rx);
+                                ExtractNumber(objJson, "ry", ry);
+                                ExtractNumber(objJson, "rz", rz);
+                                ExtractNumber(objJson, "scale", sc);
+                                po.pos = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+                                po.rot = { static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz) };
+                                po.scale = (sc >= 0.05 && sc <= 10.0) ? static_cast<float>(sc) : 1.0f;
+                                m.objects.push_back(po);
+                            }
+                        }
+                    }
+                    outMaps.push_back(m);
                 }
             }
         }
-        outMaps.push_back(m);
+        hasRulesSection = ParseRulesArray(mapsContent, outRules, maxRuleId);
+    }
+
+    // One-time migration fallback if upgrading from older separate removed.json
+    if (!hasRulesSection) {
+        const std::string legacyPath = dataRoot.empty() ? "removed.json" : (dataRoot + "/removed.json");
+        const std::string legacyContent = ReadFileAll(legacyPath);
+        if (!legacyContent.empty()) {
+            ParseRulesArray(legacyContent, outRules, maxRuleId);
+        }
     }
 
     if (outNextMapId) *outNextMapId = maxMapId + 1;
     if (outNextObjId) *outNextObjId = maxObjId + 1;
+    if (outNextRuleId) *outNextRuleId = maxRuleId + 1;
+
+    if (mapsContent.empty() && outRules.empty()) {
+        if (outError) *outError = "maps.json belum ada (mulai kosong).";
+        return false;
+    }
     return true;
 }
 

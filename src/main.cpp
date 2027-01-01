@@ -22,7 +22,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.5, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.6, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -226,7 +226,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.5.5 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.5.6 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -769,8 +769,14 @@ static void SetupCallbacks() {
         g_state.rules.push_back(r);
 
         std::string err;
-        if (SaveRulesAtomic(g_state.dataRoot, g_state.rules, &err)) {
-            g_state.lastStatus = "Rule ID " + std::to_string(r.modelId) + " disimpan & diterapkan.";
+        if (SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, &err)) {
+            for (const MapProject& m : g_state.maps) {
+                if (m.id == g_state.activeMapId) {
+                    SaveMapFileAtomic(g_state.dataRoot, m, g_state.rules, nullptr);
+                    break;
+                }
+            }
+            g_state.lastStatus = "Rule ID " + std::to_string(r.modelId) + " disimpan ke maps.json.";
         } else {
             g_state.lastStatus = err;
         }
@@ -790,7 +796,7 @@ static void SetupCallbacks() {
                 break;
             }
         }
-        SaveRulesAtomic(g_state.dataRoot, g_state.rules, nullptr);
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         if (enabled) {
             g_pendingApplyAll.store(true, std::memory_order_relaxed);
             g_state.lastStatus = "Rule diaktifkan.";
@@ -805,7 +811,7 @@ static void SetupCallbacks() {
             std::remove_if(g_state.rules.begin(), g_state.rules.end(),
                            [&](const RemoveRule& r) { return r.id == ruleId; }),
             g_state.rules.end());
-        SaveRulesAtomic(g_state.dataRoot, g_state.rules, nullptr);
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         g_pendingRestoreRuleId.store(ruleId, std::memory_order_relaxed);
         g_state.lastStatus = "Rule dihapus.";
     };
@@ -817,8 +823,14 @@ static void SetupCallbacks() {
 
     g_callbacks.onSaveJson = []() {
         std::string err;
-        if (SaveRulesAtomic(g_state.dataRoot, g_state.rules, &err)) {
-            g_state.lastStatus = "Disimpan ke removed.json";
+        if (SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, &err)) {
+            for (const MapProject& m : g_state.maps) {
+                if (m.id == g_state.activeMapId) {
+                    SaveMapFileAtomic(g_state.dataRoot, m, g_state.rules, nullptr);
+                    break;
+                }
+            }
+            g_state.lastStatus = "Disimpan ke maps.json";
         } else {
             g_state.lastStatus = err;
         }
@@ -826,8 +838,10 @@ static void SetupCallbacks() {
 
     g_callbacks.onReloadJson = []() {
         std::string err;
-        if (LoadRulesFromJson(g_state.dataRoot, g_state.rules, &g_state.nextRuleId, &err)) {
-            g_state.lastStatus = "Reload sukses (" + std::to_string(g_state.rules.size()) + " rule)";
+        if (LoadMapsFromJson(g_state.dataRoot, g_state.maps, g_state.rules,
+                             &g_state.nextMapId, &g_state.nextPlacedObjId, &g_state.nextRuleId, &err)) {
+            g_state.lastStatus = "Reload sukses (" + std::to_string(g_state.maps.size()) + " map, " +
+                                 std::to_string(g_state.rules.size()) + " rule)";
             g_pendingApplyAll.store(true, std::memory_order_relaxed);
         } else {
             g_state.lastStatus = err;
@@ -836,7 +850,7 @@ static void SetupCallbacks() {
 
     g_callbacks.onClearAll = []() {
         g_state.rules.clear();
-        SaveRulesAtomic(g_state.dataRoot, g_state.rules, nullptr);
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
         g_state.lastStatus = "Semua rule dihapus.";
     };
@@ -898,8 +912,9 @@ static void SetupCallbacks() {
         g_state.maps.push_back(m);
         g_state.activeMapId = m.id;
         g_state.mapView = MapView::ActiveMap;
-        SaveMapsAtomic(g_state.dataRoot, g_state.maps, nullptr);
-        g_state.mapStatus = m.name + " dibuat.";
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
+        SaveMapFileAtomic(g_state.dataRoot, m, g_state.rules, nullptr);
+        g_state.mapStatus = m.name + " dibuat (" + SanitizeMapFileName(m.name) + ".json).";
         WriteLog("Created map #%llu (%s).", static_cast<unsigned long long>(m.id), m.name.c_str());
     };
 
@@ -910,8 +925,10 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onDeleteMap = [](uint64_t mapId) {
+        std::string deletedName;
         for (const MapProject& m : g_state.maps) {
             if (m.id == mapId) {
+                deletedName = m.name;
                 for (const PlacedObject& o : m.objects) {
                     EnqueueMapCmd({ MapCmdType::DespawnPlaced, o.id, mapId, {} });
                 }
@@ -926,7 +943,10 @@ static void SetupCallbacks() {
             g_state.activeMapId = 0;
             g_state.mapView = MapView::Home;
         }
-        SaveMapsAtomic(g_state.dataRoot, g_state.maps, nullptr);
+        if (!deletedName.empty()) {
+            DeleteMapFile(g_state.dataRoot, deletedName);
+        }
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         g_state.mapStatus = "Map dihapus.";
     };
 
@@ -1037,7 +1057,8 @@ static void SetupCallbacks() {
             g_state.mapStatus = "Tersimpan ke " + active->name + " (" + std::to_string(active->objects.size()) + " objek).";
         }
         g_state.editingExistingObj = false;
-        SaveMapsAtomic(g_state.dataRoot, g_state.maps, nullptr);
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
+        SaveMapFileAtomic(g_state.dataRoot, *active, g_state.rules, nullptr);
         g_state.mapView = MapView::ActiveMap;
     };
 
@@ -1075,7 +1096,8 @@ static void SetupCallbacks() {
                            [&](const PlacedObject& o) { return o.id == objId; }),
             active->objects.end());
         EnqueueMapCmd({ MapCmdType::DespawnPlaced, objId, active->id, {} });
-        SaveMapsAtomic(g_state.dataRoot, g_state.maps, nullptr);
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
+        SaveMapFileAtomic(g_state.dataRoot, *active, g_state.rules, nullptr);
         g_state.mapStatus = "Objek dihapus dari " + active->name + ".";
     };
 }
@@ -1356,15 +1378,14 @@ ON_MOD_PRELOAD() {
 ON_MOD_LOAD() {
     using namespace damz::rmobj;
     InitDataDirectories();
-    std::string loadErr;
-    const bool loaded = LoadRulesFromJson(g_state.dataRoot, g_state.rules, &g_state.nextRuleId, &loadErr);
     std::string mapErr;
-    LoadMapsFromJson(g_state.dataRoot, g_state.maps, &g_state.nextMapId, &g_state.nextPlacedObjId, &mapErr);
+    const bool loaded = LoadMapsFromJson(g_state.dataRoot, g_state.maps, g_state.rules,
+                                         &g_state.nextMapId, &g_state.nextPlacedObjId, &g_state.nextRuleId, &mapErr);
     const bool ideLoaded = LoadSampCatalogFromIde(g_state.dataRoot);
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.5 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.6 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
