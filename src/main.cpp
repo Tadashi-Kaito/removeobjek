@@ -24,7 +24,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.1, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.2, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -3010,7 +3010,9 @@ static void SetupCallbacks() {
         g_state.mapStatus = "Objek dihapus dari " + active->name + ".";
     };
 
-    // --- Actor callbacks (v0.7.1: preview mode + freeze fix) ---
+    // DrawRemoveObjectUi runs with g_stateMutex already held; UI callbacks execute
+    // synchronously on that same thread, so they must not lock g_stateMutex again.
+    // --- Actor callbacks (v0.7.2: prevent UI callback self-deadlock) ---
     auto enqueueActorPreviewCurrent = []() {
         const PedCatalogEntry* list = (g_state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
         const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
@@ -3042,7 +3044,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorSelectGender = [enqueueActorPreviewCurrent](ActorGender gender) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.actorGender = gender;
         g_state.actorPreviewIndex = 0;
         g_state.hasActorPreviewAnchor = true;
@@ -3595,7 +3596,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.0 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.2 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
