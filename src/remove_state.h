@@ -36,18 +36,51 @@ enum class CatalogMode {
 
 enum class ObjectSubCategory : uint8_t {
     All = 0,
+    // Struktur & Arsitektur
     Wall,
     Door,
     Window,
     Fence,
-    FloorRoad,
-    TunnelTube,
+    Floor,
+    RoadBridge,
+    Stairs,
+    Ramp,
     Building,
-    Nature,
+    Interior,
+    Elevator,
+    // Stunt & Arena
+    StuntTube,
+    StuntLoop,
+    // Pencahayaan & Efek
     Light,
-    Furniture,
-    SignMarker,
-    AccessoryTool,
+    EffectFx,
+    Water,
+    // Alam
+    TreePlant,
+    RockNature,
+    // Furnitur & Properti
+    ChairSofa,
+    TableDesk,
+    Bed,
+    CabinetShelf,
+    KitchenBath,
+    Electronic,
+    CrateBarrel,
+    FoodDrink,
+    DecorArt,
+    StreetProp,
+    // Rambu & Grafis
+    SignBillboard,
+    SprayTag,
+    MarkerArrow,
+    // Aksesoris, Alat & Senjata
+    HatHelmet,
+    Wearable,
+    ToolHandheld,
+    WeaponPolice,
+    VehiclePart,
+    ToySport,
+    MiscProp,
     Count
 };
 
@@ -58,14 +91,40 @@ inline const char* GetSubCategoryLabel(ObjectSubCategory cat) {
         case ObjectSubCategory::Door:          return "Pintu / Gerbang";
         case ObjectSubCategory::Window:        return "Jendela / Kaca";
         case ObjectSubCategory::Fence:         return "Pagar / Pembatas";
-        case ObjectSubCategory::FloorRoad:     return "Lantai / Atap / Jalan";
-        case ObjectSubCategory::TunnelTube:    return "Stunt / Tube / Terowongan";
-        case ObjectSubCategory::Building:      return "Bangunan / Struktur";
-        case ObjectSubCategory::Nature:        return "Pohon / Tanaman";
-        case ObjectSubCategory::Light:         return "Lampu / Efek";
-        case ObjectSubCategory::Furniture:     return "Furnitur / Properti";
-        case ObjectSubCategory::SignMarker:    return "Rambu / Marker";
-        case ObjectSubCategory::AccessoryTool: return "Aksesoris / Alat";
+        case ObjectSubCategory::Floor:         return "Lantai / Platform";
+        case ObjectSubCategory::RoadBridge:    return "Jalan / Jembatan";
+        case ObjectSubCategory::Stairs:        return "Tangga";
+        case ObjectSubCategory::Ramp:          return "Ramp / Tanjakan";
+        case ObjectSubCategory::Building:      return "Bangunan / Rumah";
+        case ObjectSubCategory::Interior:      return "Interior / Ruangan";
+        case ObjectSubCategory::Elevator:      return "Lift / Elevator";
+        case ObjectSubCategory::StuntTube:     return "Tube / Terowongan";
+        case ObjectSubCategory::StuntLoop:     return "Loop / Halfpipe / Bowl";
+        case ObjectSubCategory::Light:         return "Lampu / Neon";
+        case ObjectSubCategory::EffectFx:      return "Efek / Partikel (FX)";
+        case ObjectSubCategory::Water:         return "Air / Air Terjun";
+        case ObjectSubCategory::TreePlant:     return "Pohon / Tanaman";
+        case ObjectSubCategory::RockNature:    return "Batu / Alam / Hewan";
+        case ObjectSubCategory::ChairSofa:     return "Kursi / Sofa";
+        case ObjectSubCategory::TableDesk:     return "Meja";
+        case ObjectSubCategory::Bed:           return "Tempat Tidur / Kasur";
+        case ObjectSubCategory::CabinetShelf:  return "Lemari / Rak";
+        case ObjectSubCategory::KitchenBath:   return "Dapur / Kamar Mandi";
+        case ObjectSubCategory::Electronic:    return "Elektronik / TV / PC";
+        case ObjectSubCategory::CrateBarrel:   return "Kotak / Tong / Kontainer";
+        case ObjectSubCategory::FoodDrink:     return "Makanan / Minuman";
+        case ObjectSubCategory::DecorArt:      return "Dekorasi / Lukisan";
+        case ObjectSubCategory::StreetProp:    return "Properti Jalan / Kota";
+        case ObjectSubCategory::SignBillboard: return "Rambu / Papan / Logo";
+        case ObjectSubCategory::SprayTag:      return "Grafiti / Spray Tag";
+        case ObjectSubCategory::MarkerArrow:   return "Marker / Panah / Checkpoint";
+        case ObjectSubCategory::HatHelmet:     return "Topi / Helm / Rambut";
+        case ObjectSubCategory::Wearable:      return "Kacamata / Masker / Aksesoris";
+        case ObjectSubCategory::ToolHandheld:  return "Alat / Perlengkapan";
+        case ObjectSubCategory::WeaponPolice:  return "Polisi / Darurat / SWAT";
+        case ObjectSubCategory::VehiclePart:   return "Part / Aksesoris Kendaraan";
+        case ObjectSubCategory::ToySport:      return "Mainan / Olahraga / Musik";
+        case ObjectSubCategory::MiscProp:      return "Lainnya / Properti Umum";
         default:                               return "Semua";
     }
 }
