@@ -175,7 +175,13 @@ static void AppendObjectsJson(std::ostringstream& oss, const std::vector<PlacedO
         oss << indent << "    \"rx\": " << o.rot.x << ",\n";
         oss << indent << "    \"ry\": " << o.rot.y << ",\n";
         oss << indent << "    \"rz\": " << o.rot.z << ",\n";
-        oss << indent << "    \"scale\": " << o.scale << "\n";
+        oss << indent << "    \"scale\": " << o.scale << ",\n";
+        oss << indent << "    \"sx\": " << o.scale3.x << ",\n";
+        oss << indent << "    \"sy\": " << o.scale3.y << ",\n";
+        oss << indent << "    \"sz\": " << o.scale3.z << ",\n";
+        oss << indent << "    \"move_step\": " << o.moveStep << ",\n";
+        oss << indent << "    \"size_step\": " << o.sizeStep << ",\n";
+        oss << indent << "    \"rotate_step\": " << o.rotateStep << "\n";
         oss << indent << "  }" << (j + 1 < objects.size() ? "," : "") << "\n";
     }
 }
