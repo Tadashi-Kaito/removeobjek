@@ -25,7 +25,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.5, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.6, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -327,7 +327,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.7.5 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.7.6 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -1083,6 +1083,7 @@ struct SpawnedActorEnt {
     int64_t animBlockReqMs = 0;
     int64_t respawnRetryMs = 0;
     int32_t respawnFailCount = 0;
+    bool waitingForModel = false;
     void* heldEnt = nullptr;
     int32_t heldModelId = 0;
     Vec3 heldLastPos {};
@@ -1598,14 +1599,23 @@ static void ProcessActorCommandsOnGameThread() {
                         DespawnPedOnGameThread(g_previewActor.ped, g_previewActor.modelId, &livePedPool, pedPoolValid);
                     }
                     g_previewActor = {};
-                    void* ped = SpawnPedOnGameThread(cmd.data, status);
+                    bool waitingForModel = false;
+                    void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel);
+                    ent.modelId = cmd.data.modelId;
+                    ent.lastPos = cmd.data.pos;
+                    ent.data = cmd.data;
                     if (ped) {
                         ent.ped = ped;
-                        ent.modelId = cmd.data.modelId;
-                        ent.lastPos = cmd.data.pos;
-                        ent.data = cmd.data;
                         livePedPool.insert(ped);
                         g_spawnedActors[cmd.actorId] = std::move(ent);
+                    } else if (waitingForModel) {
+                        // The preview may still be streaming when PILIH is pressed.
+                        // Keep the selected actor as a pending entry instead of dropping it.
+                        ent.waitingForModel = true;
+                        ent.respawnRetryMs = now + 400;
+                        g_spawnedActors[cmd.actorId] = std::move(ent);
+                        WriteLog("Actor selection queued for streaming: model=%d actor=%llu.",
+                                 cmd.data.modelId, static_cast<unsigned long long>(cmd.actorId));
                     }
                     if (!status.empty()) SetActorStatus(status);
                 }
@@ -1628,13 +1638,14 @@ static void ProcessActorCommandsOnGameThread() {
                     DespawnPedOnGameThread(itOld->second.ped, itOld->second.modelId, &livePedPool, pedPoolValid);
                     g_spawnedActors.erase(itOld);
                 }
-                void* ped = SpawnPedOnGameThread(cmd.data, status);
+                bool waitingForModel = false;
+                void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel);
+                SpawnedActorEnt ent;
+                ent.modelId = cmd.data.modelId;
+                ent.lastPos = cmd.data.pos;
+                ent.data = cmd.data;
                 if (ped) {
-                    SpawnedActorEnt ent;
                     ent.ped = ped;
-                    ent.modelId = cmd.data.modelId;
-                    ent.lastPos = cmd.data.pos;
-                    ent.data = cmd.data;
                     livePedPool.insert(ped);
                     if (!ent.data.animBlock.empty() && !ent.data.animName.empty()) {
                         ApplyActorAnimOnGameThread(ent, now);
@@ -1643,6 +1654,12 @@ static void ProcessActorCommandsOnGameThread() {
                         UpdateActorHeldPropOnGameThread(ent, &liveObjPool, objPoolValid);
                     }
                     g_spawnedActors[cmd.actorId] = std::move(ent);
+                } else if (waitingForModel) {
+                    ent.waitingForModel = true;
+                    ent.respawnRetryMs = now + 400;
+                    g_spawnedActors[cmd.actorId] = std::move(ent);
+                    WriteLog("Actor spawn queued for streaming: model=%d actor=%llu.",
+                             cmd.data.modelId, static_cast<unsigned long long>(cmd.actorId));
                 }
                 if (!status.empty()) SetActorStatus(status);
                 break;
@@ -1781,6 +1798,44 @@ static void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowM
         const float dx = ent.data.pos.x - playerPos.x;
         const float dy = ent.data.pos.y - playerPos.y;
         const float distSq = dx * dx + dy * dy;
+
+        if (ent.waitingForModel) {
+            if (nowMs >= ent.respawnRetryMs) {
+                std::string waitStatus;
+                bool stillWaitingForModel = false;
+                void* ped = SpawnPedOnGameThread(ent.data, waitStatus, &stillWaitingForModel);
+                if (ped) {
+                    ent.ped = ped;
+                    ent.waitingForModel = false;
+                    ent.respawnFailCount = 0;
+                    ent.respawnRetryMs = 0;
+                    ent.appliedAnimBlock.clear();
+                    ent.appliedAnimName.clear();
+                    livePedPool.insert(ped);
+                    if (!ent.data.animBlock.empty() && !ent.data.animName.empty()) {
+                        ApplyActorAnimOnGameThread(ent, nowMs);
+                    }
+                    if (ent.data.heldModelId > 0) {
+                        UpdateActorHeldPropOnGameThread(ent, &liveObjPool, objPoolValid);
+                    }
+                    SetActorStatus("Aktor siap: " + ent.data.name + " (ID " +
+                                   std::to_string(ent.modelId) + ")");
+                    WriteLog("Pending actor spawned after streaming: model=%d actor=%llu ped=%p.",
+                             ent.modelId, static_cast<unsigned long long>(kv.first), ped);
+                } else if (stillWaitingForModel) {
+                    ent.respawnRetryMs = nowMs + 400;
+                    if (!waitStatus.empty()) SetActorStatus(waitStatus);
+                } else {
+                    ent.waitingForModel = false;
+                    ent.respawnFailCount = 3;
+                    if (!waitStatus.empty()) SetActorStatus(waitStatus);
+                    WriteLog("Pending actor spawn stopped: model=%d actor=%llu status=%s.",
+                             ent.modelId, static_cast<unsigned long long>(kv.first),
+                             waitStatus.c_str());
+                }
+            }
+            continue;
+        }
 
         if (!IsTrackedPedLive(ent.ped, ent.modelId, &livePedPool, pedPoolValid)) {
             if (distSq <= 220.0f * 220.0f && ent.respawnFailCount < 3 && nowMs >= ent.respawnRetryMs) {
@@ -3743,7 +3798,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.5 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.6 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
