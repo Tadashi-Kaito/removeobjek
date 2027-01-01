@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.2, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.3, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -77,7 +77,21 @@ using ObjectCtor2Fn        = void (*)(void*, int, bool);
 using CreateRwObjectFn     = void (*)(void*);
 using EntityDeleteFn       = void (*)(void*);
 using EntityUpdateFn       = void (*)(void*);
-constexpr uint64_t kEntityVisibleMask = 1ULL << 7;
+using GetColModelFn        = void* (*)(void*);
+constexpr uint64_t kEntityUsesCollisionMask = 1ULL << 0;
+constexpr uint64_t kEntityVisibleMask       = 1ULL << 7;
+
+struct ScaledObjectInfo {
+    Vec3 pos { 0.0f, 0.0f, 0.0f };
+    float rot[3][3] { {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f} };
+    Vec3 scaleVec { 1.0f, 1.0f, 1.0f };
+    Vec3 colMin { -0.5f, -0.5f, -0.5f };
+    Vec3 colMax { 0.5f, 0.5f, 0.5f };
+    float maxRadius = 2.0f;
+    bool isScaled = false;
+    bool isShrunk = false;
+    bool loggedBounds = false;
+};
 
 static RemoveState g_state;
 static RemoveUiCallbacks g_callbacks;
@@ -113,12 +127,15 @@ static ObjectCtor2Fn        g_objectCtor2 = nullptr;
 static EntityUpdateFn       g_updateRwMatrix = nullptr;
 static EntityUpdateFn       g_updateRwFrame = nullptr;
 static EntityUpdateFn       g_allocateMatrix = nullptr;
+static GetColModelFn        g_getColModel = nullptr;
 static void**               g_modelInfoPtrs = nullptr;
 static uint32_t             g_transformLogCount = 0;
+static uint32_t             g_rwScaleWarnCount = 0;
 
 // Spawned mapping entities (game thread only)
 static void* g_previewEntity = nullptr;
 static std::unordered_map<uint64_t, void*> g_spawnedMapObjs;
+static std::unordered_map<void*, ScaledObjectInfo> g_scaledColliders;
 
 enum class MapCmdType {
     None = 0,
@@ -238,7 +255,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.6.2 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.6.3 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -301,6 +318,67 @@ static bool IsModelLoadedInGameInfo(int32_t modelId) {
     return g_modelInfoPtrs[modelId] != nullptr;
 }
 
+static bool ApplyRwFrameScaleOnGameThread(void* ent, const Vec3& pos, const float rot[3][3], const Vec3& scaleVec) {
+    if (!ent) return false;
+    const auto base = reinterpret_cast<uintptr_t>(ent);
+    void* rwObj = *reinterpret_cast<void**>(base + 0x20);
+    if (!rwObj || reinterpret_cast<uintptr_t>(rwObj) < 0x10000) return false;
+
+    // On ARM64, RwObject::parent (RwFrame*) is at +0x08; RwFrame::modelling (RwMatrix) is at +0x20.
+    void* frame = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(rwObj) + 0x08);
+    if (!frame || reinterpret_cast<uintptr_t>(frame) < 0x10000) return false;
+
+    auto* rwMat = reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(frame) + 0x20);
+    auto* rwFlags = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(frame) + 0x20 + 0x0C);
+
+    // Runtime verification: confirm rwMat->pos matches entity pos before writing scale.
+    const float dx = std::fabs(rwMat[12] - pos.x);
+    const float dy = std::fabs(rwMat[13] - pos.y);
+    const float dz = std::fabs(rwMat[14] - pos.z);
+    if (dx > 0.1f || dy > 0.1f || dz > 0.1f) {
+        if (g_rwScaleWarnCount < 5) {
+            ++g_rwScaleWarnCount;
+            WriteLog("WARN: RwFrame->modelling pos mismatch ent=%p rwPos=(%.2f,%.2f,%.2f) entPos=(%.2f,%.2f,%.2f)",
+                     ent, rwMat[12], rwMat[13], rwMat[14], pos.x, pos.y, pos.z);
+        }
+        return false;
+    }
+
+    // Apply per-axis scale ONLY to visual RwFrame->modelling so CPlaceable::m_matrix stays orthonormal for physics.
+    rwMat[0]  = rot[0][0] * scaleVec.x; rwMat[1]  = rot[1][0] * scaleVec.x; rwMat[2]  = rot[2][0] * scaleVec.x;
+    rwMat[4]  = rot[0][1] * scaleVec.y; rwMat[5]  = rot[1][1] * scaleVec.y; rwMat[6]  = rot[2][1] * scaleVec.y;
+    rwMat[8]  = rot[0][2] * scaleVec.z; rwMat[9]  = rot[1][2] * scaleVec.z; rwMat[10] = rot[2][2] * scaleVec.z;
+    rwMat[12] = pos.x;                  rwMat[13] = pos.y;                  rwMat[14] = pos.z;
+    // Clear rwMATRIXTYPEORTHONORMAL (0x2) and rwMATRIXINTERNALIDENTITY (0x20000)
+    *rwFlags &= ~0x20002u;
+    if (g_updateRwFrame) g_updateRwFrame(ent);
+    return true;
+}
+
+static bool ReadEntityColBounds(void* ent, Vec3& outMin, Vec3& outMax) {
+    if (!ent || !g_getColModel) return false;
+    void* colModel = g_getColModel(ent);
+    if (!colModel || reinterpret_cast<uintptr_t>(colModel) < 0x10000) return false;
+
+    // CColModel layout: m_boundSphere (0x00..0x13), m_boundBox.min (0x14..0x1F), m_boundBox.max (0x20..0x2B).
+    const auto cmBase = reinterpret_cast<uintptr_t>(colModel);
+    const Vec3 bmin = *reinterpret_cast<const Vec3*>(cmBase + 0x14);
+    const Vec3 bmax = *reinterpret_cast<const Vec3*>(cmBase + 0x20);
+    if (!std::isfinite(bmin.x) || !std::isfinite(bmin.y) || !std::isfinite(bmin.z) ||
+        !std::isfinite(bmax.x) || !std::isfinite(bmax.y) || !std::isfinite(bmax.z)) {
+        return false;
+    }
+    const float sx = bmax.x - bmin.x;
+    const float sy = bmax.y - bmin.y;
+    const float sz = bmax.z - bmin.z;
+    if (sx <= 0.01f || sy <= 0.01f || sz <= 0.01f || sx > 250.0f || sy > 250.0f || sz > 250.0f) {
+        return false;
+    }
+    outMin = bmin;
+    outMax = bmax;
+    return true;
+}
+
 static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const Vec3& rotDeg, const Vec3& scaleVec, bool inWorld = true) {
     if (!ent) return;
     const auto base = reinterpret_cast<uintptr_t>(ent);
@@ -313,6 +391,11 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     const float scX = std::clamp(scaleVec.x, 0.05f, 20.0f); // Lebar
     const float scY = std::clamp(scaleVec.y, 0.05f, 20.0f); // Panjang
     const float scZ = std::clamp(scaleVec.z, 0.05f, 20.0f); // Tinggi
+    const bool isScaled = (std::fabs(scX - 1.0f) > 0.01f) ||
+                          (std::fabs(scY - 1.0f) > 0.01f) ||
+                          (std::fabs(scZ - 1.0f) > 0.01f);
+    const bool isShrunk = (std::min({scX, scY, scZ}) < 0.85f);
+
     const float rx = rotDeg.x * 0.0174532925f;
     const float ry = rotDeg.y * 0.0174532925f;
     const float rz = rotDeg.z * 0.0174532925f;
@@ -321,23 +404,23 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     const float cy = std::cos(ry), sy = std::sin(ry);
     const float cz = std::cos(rz), sz = std::sin(rz);
 
-    // Rotation matrix Rz * Ry * Rx with per-axis scale (X=Lebar, Y=Panjang, Z=Tinggi)
+    // Pure orthonormal rotation matrix Rz * Ry * Rx for CPlaceable::m_matrix (keeps native GTA SA collision solid!)
     float m[3][3];
-    m[0][0] = (cz * cy) * scX;
-    m[0][1] = (cz * sy * sx - sz * cx) * scY;
-    m[0][2] = (cz * sy * cx + sz * sx) * scZ;
-    m[1][0] = (sz * cy) * scX;
-    m[1][1] = (sz * sy * sx + cz * cx) * scY;
-    m[1][2] = (sz * sy * cx - cz * sx) * scZ;
-    m[2][0] = (-sy) * scX;
-    m[2][1] = (cy * sx) * scY;
-    m[2][2] = (cy * cx) * scZ;
+    m[0][0] = cz * cy;
+    m[0][1] = cz * sy * sx - sz * cx;
+    m[0][2] = cz * sy * cx + sz * sx;
+    m[1][0] = sz * cy;
+    m[1][1] = sz * sy * sx + cz * cx;
+    m[1][2] = sz * sy * cx - cz * sx;
+    m[2][0] = -sy;
+    m[2][1] = cy * sx;
+    m[2][2] = cy * cx;
 
     // Simple position + heading (CSimpleTransform: pos@+0x08, heading@+0x14)
     *reinterpret_cast<Vec3*>(base + 0x08) = pos;
     *reinterpret_cast<float*>(base + 0x14) = rz;
 
-    // Ensure CPlaceable::m_matrix is allocated so full 3D rotation & scale work
+    // Ensure CPlaceable::m_matrix is allocated so full 3D rotation works cleanly
     void* matPtr = *reinterpret_cast<void**>(base + 0x18);
     if ((!matPtr || reinterpret_cast<uintptr_t>(matPtr) <= 0x10000) && g_allocateMatrix) {
         g_allocateMatrix(ent);
@@ -353,7 +436,61 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     }
 
     if (g_updateRwMatrix) g_updateRwMatrix(ent);
-    if (g_updateRwFrame) g_updateRwFrame(ent);
+    bool rwScaled = false;
+    if (isScaled) {
+        rwScaled = ApplyRwFrameScaleOnGameThread(ent, pos, m, { scX, scY, scZ });
+        if (!rwScaled && matPtr && reinterpret_cast<uintptr_t>(matPtr) > 0x10000) {
+            // Fallback only if RwFrame layout could not be verified: keep visual scale working.
+            auto* f = reinterpret_cast<float*>(matPtr);
+            f[0]  = m[0][0] * scX; f[1]  = m[1][0] * scX; f[2]  = m[2][0] * scX;
+            f[4]  = m[0][1] * scY; f[5]  = m[1][1] * scY; f[6]  = m[2][1] * scY;
+            f[8]  = m[0][2] * scZ; f[9]  = m[1][2] * scZ; f[10] = m[2][2] * scZ;
+            if (g_updateRwMatrix) g_updateRwMatrix(ent);
+        }
+    }
+    if (!rwScaled && g_updateRwFrame) {
+        g_updateRwFrame(ent);
+    }
+
+    // Keep native collision enabled for normal/enlarged objects; for shrunk objects use exact scaled OBB only.
+    auto* entityFlags = reinterpret_cast<uint64_t*>(base + 0x28);
+    if (entityFlags) {
+        if (isShrunk && rwScaled) {
+            *entityFlags &= ~kEntityUsesCollisionMask;
+        } else {
+            *entityFlags |= kEntityUsesCollisionMask;
+        }
+    }
+
+    // Track scaled OBB collider data so player collides solidly with the exact resized dimensions.
+    if (isScaled) {
+        ScaledObjectInfo& info = g_scaledColliders[ent];
+        info.pos = pos;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                info.rot[r][c] = m[r][c];
+        info.scaleVec = { scX, scY, scZ };
+        info.isScaled = true;
+        info.isShrunk = isShrunk;
+        Vec3 bmin {}, bmax {};
+        if (ReadEntityColBounds(ent, bmin, bmax)) {
+            info.colMin = bmin;
+            info.colMax = bmax;
+        }
+        const float ex = std::max(std::fabs(info.colMin.x), std::fabs(info.colMax.x)) * scX;
+        const float ey = std::max(std::fabs(info.colMin.y), std::fabs(info.colMax.y)) * scY;
+        const float ez = std::max(std::fabs(info.colMin.z), std::fabs(info.colMax.z)) * scZ;
+        info.maxRadius = std::sqrt(ex * ex + ey * ey + ez * ez) + 2.5f;
+        if (!info.loggedBounds) {
+            info.loggedBounds = true;
+            WriteLog("ScaledCol ent=%p rwScaled=%d box=(%.2f..%.2f, %.2f..%.2f, %.2f..%.2f) sc=(%.2f,%.2f,%.2f) r=%.2f",
+                     ent, rwScaled ? 1 : 0,
+                     info.colMin.x, info.colMax.x, info.colMin.y, info.colMax.y, info.colMin.z, info.colMax.z,
+                     scX, scY, scZ, info.maxRadius);
+        }
+    } else {
+        g_scaledColliders.erase(ent);
+    }
 
     if (inWorld && g_worldAdd) {
         g_worldAdd(ent);
@@ -362,14 +499,109 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
     if (g_transformLogCount < 8 || (!matPtr && g_transformLogCount < 20)) {
         ++g_transformLogCount;
         void* rwObj = *reinterpret_cast<void**>(base + 0x20);
-        WriteLog("Transform #%u ent=%p inWorld=%d mat=%p rw=%p pos=(%.2f,%.2f,%.2f) rot=(%.1f,%.1f,%.1f) sc=(%.2f,%.2f,%.2f)",
-                 g_transformLogCount, ent, inWorld ? 1 : 0, matPtr, rwObj,
+        WriteLog("Transform #%u ent=%p inWorld=%d mat=%p rw=%p rwScaled=%d pos=(%.2f,%.2f,%.2f) rot=(%.1f,%.1f,%.1f) sc=(%.2f,%.2f,%.2f)",
+                 g_transformLogCount, ent, inWorld ? 1 : 0, matPtr, rwObj, rwScaled ? 1 : 0,
                  pos.x, pos.y, pos.z, rotDeg.x, rotDeg.y, rotDeg.z, scX, scY, scZ);
+    }
+}
+
+static void ResolveScaledObjectCollisionsOnGameThread(void* playerPed) {
+    if (!playerPed || g_scaledColliders.empty()) return;
+    const auto pedBase = reinterpret_cast<uintptr_t>(playerPed);
+    if (pedBase < 0x10000) return;
+
+    void* pedMatPtr = *reinterpret_cast<void**>(pedBase + 0x18);
+    Vec3 pPos = (pedMatPtr && reinterpret_cast<uintptr_t>(pedMatPtr) > 0x10000)
+                    ? Vec3{ reinterpret_cast<float*>(pedMatPtr)[12],
+                            reinterpret_cast<float*>(pedMatPtr)[13],
+                            reinterpret_cast<float*>(pedMatPtr)[14] }
+                    : *reinterpret_cast<Vec3*>(pedBase + 0x08);
+
+    constexpr float kPedRad = 0.36f;
+    constexpr float kPedBottom = -1.00f;
+    constexpr float kPedTop = 0.80f;
+    bool moved = false;
+
+    for (auto& kv : g_scaledColliders) {
+        void* ent = kv.first;
+        const ScaledObjectInfo& info = kv.second;
+        if (!ent || !info.isScaled) continue;
+
+        // Re-keep RwFrame scale alive in case game physics refreshed RwMatrix.
+        ApplyRwFrameScaleOnGameThread(ent, info.pos, info.rot, info.scaleVec);
+
+        const float dpx = pPos.x - info.pos.x;
+        const float dpy = pPos.y - info.pos.y;
+        const float dpz = pPos.z - info.pos.z;
+        if (dpx * dpx + dpy * dpy + dpz * dpz > info.maxRadius * info.maxRadius) continue;
+
+        // Project player center into object's local orthonormal space (R^T * dp).
+        const float lx = dpx * info.rot[0][0] + dpy * info.rot[1][0] + dpz * info.rot[2][0];
+        const float ly = dpx * info.rot[0][1] + dpy * info.rot[1][1] + dpz * info.rot[2][1];
+        const float lz = dpx * info.rot[0][2] + dpy * info.rot[1][2] + dpz * info.rot[2][2];
+
+        const float minX = info.colMin.x * info.scaleVec.x;
+        const float maxX = info.colMax.x * info.scaleVec.x;
+        const float minY = info.colMin.y * info.scaleVec.y;
+        const float maxY = info.colMax.y * info.scaleVec.y;
+        const float minZ = info.colMin.z * info.scaleVec.z;
+        const float maxZ = info.colMax.z * info.scaleVec.z;
+
+        if (lx + kPedRad <= minX || lx - kPedRad >= maxX) continue;
+        if (ly + kPedRad <= minY || ly - kPedRad >= maxY) continue;
+        if (lz + kPedTop <= minZ || lz + kPedBottom >= maxZ) continue;
+
+        const float pushPosX = maxX - (lx - kPedRad);
+        const float pushNegX = (lx + kPedRad) - minX;
+        const float pushPosY = maxY - (ly - kPedRad);
+        const float pushNegY = (ly + kPedRad) - minY;
+        const float pushPosZ = maxZ - (lz + kPedBottom);
+        const float pushNegZ = (lz + kPedTop) - minZ;
+
+        // Prefer standing cleanly on top when player's feet are near the upper surface.
+        float bestPush = pushPosX;
+        int bestAxis = 0; // +X
+        if (pushNegX < bestPush) { bestPush = pushNegX; bestAxis = 1; }
+        if (pushPosY < bestPush) { bestPush = pushPosY; bestAxis = 2; }
+        if (pushNegY < bestPush) { bestPush = pushNegY; bestAxis = 3; }
+        if (pushPosZ < bestPush + 0.15f) { bestPush = pushPosZ; bestAxis = 4; }
+        if (pushNegZ < bestPush) { bestPush = pushNegZ; bestAxis = 5; }
+
+        if (bestPush <= 0.0f || bestPush > 10.0f) continue;
+
+        float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+        switch (bestAxis) {
+            case 0: sx =  bestPush; break;
+            case 1: sx = -bestPush; break;
+            case 2: sy =  bestPush; break;
+            case 3: sy = -bestPush; break;
+            case 4: sz =  bestPush; break;
+            case 5: sz = -bestPush; break;
+        }
+
+        // Convert local push back to world space (R * s).
+        pPos.x += sx * info.rot[0][0] + sy * info.rot[0][1] + sz * info.rot[0][2];
+        pPos.y += sx * info.rot[1][0] + sy * info.rot[1][1] + sz * info.rot[1][2];
+        pPos.z += sx * info.rot[2][0] + sy * info.rot[2][1] + sz * info.rot[2][2];
+        moved = true;
+    }
+
+    if (moved) {
+        *reinterpret_cast<Vec3*>(pedBase + 0x08) = pPos;
+        if (pedMatPtr && reinterpret_cast<uintptr_t>(pedMatPtr) > 0x10000) {
+            auto* f = reinterpret_cast<float*>(pedMatPtr);
+            f[12] = pPos.x;
+            f[13] = pPos.y;
+            f[14] = pPos.z;
+        }
+        if (g_updateRwMatrix) g_updateRwMatrix(playerPed);
+        if (g_updateRwFrame) g_updateRwFrame(playerPed);
     }
 }
 
 static void DespawnEntityOnGameThread(void* ent) {
     if (!ent) return;
+    g_scaledColliders.erase(ent);
     if (!g_worldRemove) {
         WriteLog("WARN: cannot despawn owned object %p because CWorld::Remove is unavailable.", ent);
         return;
@@ -1512,7 +1744,7 @@ static void SetupCallbacks() {
     g_callbacks.onPreviewPick = []() {
         g_state.editingExistingObj = false;
         g_state.mapView = MapView::Transform;
-        g_state.mapStatus = "Atur posisi, ukuran, dan rotasi lalu tekan SIMPAN.";
+        g_state.mapStatus = "Atur posisi, scale, dan rotasi lalu tekan SIMPAN.";
     };
 
     g_callbacks.onTransformChanged = []() {
@@ -1677,6 +1909,9 @@ static void HookedGameProcess() {
 
     RefreshRegisteredCatalogsOnGameThread();
     ProcessMapCommandsOnGameThread();
+    if (g_findPlayerPed) {
+        ResolveScaledObjectCollisionsOnGameThread(g_findPlayerPed(-1));
+    }
 
     const uint64_t restoreId = g_pendingRestoreRuleId.exchange(0, std::memory_order_relaxed);
     if (restoreId != 0) {
@@ -1831,7 +2066,8 @@ static void HookedAndTouchEvent(int type, int fingerId, int x, int y) {
                 chip = g_hitChipRect;
                 panel = g_hitPanelRect;
             }
-            if (PointInRect(fx, fy, chip) || PointInRect(fx, fy, panel)) {
+            const bool hitUi = PointInRect(fx, fy, chip) || PointInRect(fx, fy, panel);
+            if (hitUi) {
                 g_fingerCaptured[fingerId] = true;
                 if (g_uiFingerId == -1) {
                     g_uiFingerId = fingerId;
@@ -1840,7 +2076,7 @@ static void HookedAndTouchEvent(int type, int fingerId, int x, int y) {
                         g_touchQueue.push_back(QueuedTouch{ 0, fx, fy });
                     }
                 }
-                // Swallow push inside UI so GTA SA never triggers look-behind or camera tap
+                // Swallow push inside UI so GTA SA never triggers look-behind, camera move, or tap
                 return;
             }
             g_fingerCaptured[fingerId] = false;
@@ -1892,7 +2128,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.6.2 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.6.3 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
@@ -1930,6 +2166,7 @@ ON_MOD_LOAD() {
         g_updateRwMatrix     = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity14UpdateRwMatrixEv"));
         g_updateRwFrame      = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN7CEntity13UpdateRwFrameEv"));
         g_allocateMatrix     = reinterpret_cast<EntityUpdateFn>(aml->GetSym(gameLib, "_ZN10CPlaceable14AllocateMatrixEv"));
+        g_getColModel        = reinterpret_cast<GetColModelFn>(aml->GetSym(gameLib, "_ZN7CEntity11GetColModelEv"));
         g_modelInfoPtrs      = reinterpret_cast<void**>(aml->GetSym(gameLib, "_ZN10CModelInfo16ms_modelInfoPtrsE"));
 
         g_state.hasObjectCreate  = HasObjectCreator();
