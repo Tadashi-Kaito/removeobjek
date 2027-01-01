@@ -38,6 +38,7 @@ enum class ActorGender : uint8_t {
 enum class ActorView : uint8_t {
     Home = 0,
     Catalog,
+    Preview,
     Transform,
     Anims,
     Props
@@ -50,6 +51,7 @@ enum class CatalogMode {
 
 enum class ObjectSubCategory : uint8_t {
     All = 0,
+    // Struktur & Arsitektur
     Wall,
     Door,
     Window,
@@ -61,13 +63,17 @@ enum class ObjectSubCategory : uint8_t {
     Building,
     Interior,
     Elevator,
+    // Stunt & Arena
     StuntTube,
     StuntLoop,
+    // Pencahayaan & Efek
     Light,
     EffectFx,
     Water,
+    // Alam
     TreePlant,
     RockNature,
+    // Furnitur & Properti
     ChairSofa,
     TableDesk,
     Bed,
@@ -78,9 +84,11 @@ enum class ObjectSubCategory : uint8_t {
     FoodDrink,
     DecorArt,
     StreetProp,
+    // Rambu & Grafis
     SignBillboard,
     SprayTag,
     MarkerArrow,
+    // Aksesoris, Alat & Senjata
     HatHelmet,
     Wearable,
     ToolHandheld,
@@ -165,9 +173,9 @@ struct PlacedObject {
     std::string name;
     std::string category = "SAMP";
     Vec3 pos {};
-    Vec3 rot {};
-    float scale = 1.0f;
-    Vec3 scaleVec { 1.0f, 1.0f, 1.0f };
+    Vec3 rot {};       // degrees (X, Y, Z)
+    float scale = 1.0f; // uniform summary / legacy compat
+    Vec3 scaleVec { 1.0f, 1.0f, 1.0f }; // X=Lebar, Y=Panjang, Z=Tinggi
 };
 
 struct PlacedActor {
@@ -176,14 +184,14 @@ struct PlacedActor {
     std::string name;
     ActorGender gender = ActorGender::Male;
     Vec3 pos {};
-    Vec3 rot {};
+    Vec3 rot {}; // degrees (X, Y, Z; Z = heading)
     std::string animBlock;
     std::string animName;
     std::string animLabel;
     bool animLoop = true;
     int32_t heldModelId = 0;
     std::string heldName;
-    int8_t heldHand = 0;
+    int8_t heldHand = 0; // 0 = Kanan, 1 = Kiri
     Vec3 heldOffset { 0.0f, 0.0f, 0.0f };
     Vec3 heldRot { 0.0f, 0.0f, 0.0f };
 };
@@ -215,13 +223,16 @@ struct RemoveState {
     PanelTab tab = PanelTab::Map;
     float slideProgress = 0.0f;
 
+    // Exact screen rectangles for touch hit-testing (no camera lock outside UI)
     UiRect chipRect {};
     UiRect panelRect {};
 
-    float uiScale = 1.30f;
-    float uiOpacity = 0.72f;
+    // UI appearance
+    float uiScale = 1.30f;     // 0.85x - 2.20x
+    float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
+    // Mapping state (v0.6.2: button-only transform + per-axis scale X/Y/Z)
     MapView mapView = MapView::Home;
     char newMapNameBuf[40] = {};
     std::vector<MapProject> maps;
@@ -254,8 +265,15 @@ struct RemoveState {
     bool hasStreaming = false;
     bool hasModelInfoPtrs = false;
 
+    // Actor state (v0.7.1: live preview mode + freeze fix)
     ActorView actorView = ActorView::Home;
     ActorGender actorGender = ActorGender::Male;
+    size_t actorPreviewIndex = 0;
+    bool hasActorPreviewAnchor = false;
+    Vec3 actorPreviewAnchorPos {};
+    int32_t actorPreviewModelId = 0;
+    std::string actorPreviewName;
+    std::string actorPreviewTag;
     std::vector<PlacedActor> actors;
     uint64_t nextActorId = 1;
     bool editingExistingActor = false;
@@ -268,6 +286,7 @@ struct RemoveState {
     bool hasPedCreate = false;
     bool hasAnimApi = false;
 
+    // Remove input form (simple ID-based workflow + on-screen numpad)
     int32_t inputModelId = 1226;
     char modelIdBuf[12] = "1226";
     bool showNumpad = false;
@@ -275,15 +294,18 @@ struct RemoveState {
     float inputRadius = 20.0f;
     char inputLabel[64] = {};
 
+    // Show Model ID overlay toggle (attached directly to each 3D object)
     bool showModelIds = false;
     float labelDistance = 28.0f;
     bool autoApply = true;
 
+    // Data
     std::vector<RemoveRule> rules;
     std::vector<NearbyEntity> nearby;
     std::vector<ScreenIdLabel> screenLabels;
     uint64_t nextRuleId = 1;
 
+    // Diagnostics
     Vec3 playerPos {};
     bool inGame = false;
     bool hasScreenProj = false;
