@@ -39,6 +39,20 @@ struct RemoveUiCallbacks {
     std::function<void(uint64_t objId)> onDuplicatePlacedObject;
     std::function<void()> onDuplicateCurrentObject;
     std::function<void(uint64_t objId)> onDeletePlacedObject;
+
+    // Actor callbacks (v0.7.0)
+    std::function<void(int32_t modelId, const char* name, ActorGender gender)> onSpawnActor;
+    std::function<void(uint64_t actorId)> onEditActor;
+    std::function<void(uint64_t actorId)> onDuplicateActor;
+    std::function<void(uint64_t actorId)> onDeleteActor;
+    std::function<void()> onActorTransformChanged;
+    std::function<void()> onActorUsePlayerPos;
+    std::function<void(const char* block, const char* name, const char* label, bool loop)> onActorApplyAnim;
+    std::function<void()> onActorClearAnim;
+    std::function<void(int32_t modelId, const char* name, int8_t hand, float offX, float offY, float offZ, float rotX, float rotY, float rotZ)> onActorSetHeldProp;
+    std::function<void()> onActorClearHeldProp;
+    std::function<void()> onActorSave;
+    std::function<void()> onActorCancel;
 };
 
 void ApplyRemoveTheme(float scale, float opacity);
