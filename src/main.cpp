@@ -1255,8 +1255,13 @@ static void ApplyPedTransformOnGameThread(void* ped, const Vec3& pos, const Vec3
         g_setHeading(ped, rad);
     }
 
-    // Write the heading matrix after the native setter so orientation is immediately visible.
+    // Allocate CPlaceable::m_matrix when needed; without it the heading cannot be written.
     auto** matSlot = reinterpret_cast<float**>(base + 0x18);
+    if (matSlot && (!*matSlot || reinterpret_cast<uintptr_t>(*matSlot) < 0x10000) && g_allocateMatrix) {
+        g_allocateMatrix(ped);
+    }
+
+    // Write the heading matrix after the native setter so orientation is immediately visible.
     if (matSlot && *matSlot && reinterpret_cast<uintptr_t>(*matSlot) >= 0x10000) {
         float* m = *matSlot;
         const float c = std::cos(rad);
