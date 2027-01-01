@@ -1210,49 +1210,67 @@ static void SetActorStatus(const std::string& msg) {
     g_state.actorStatus = msg;
 }
 
+static float NormalizeAngleRad(float a) {
+    constexpr float kPi = 3.14159265358979323846f;
+    while (a > kPi) a -= 2.0f * kPi;
+    while (a < -kPi) a += 2.0f * kPi;
+    return a;
+}
+
+static bool NeedsPedHeadingRepin(void* ped, float targetRotZDeg) {
+    if (!ped || reinterpret_cast<uintptr_t>(ped) < 0x10000) return false;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(ped);
+    auto** matSlot = reinterpret_cast<float**>(base + 0x18);
+    if (!matSlot || !*matSlot || reinterpret_cast<uintptr_t>(*matSlot) < 0x10000) return false;
+    float* m = *matSlot;
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const float curRad = std::atan2(m[1], m[0]);
+    const float tgtRad = targetRotZDeg * kDegToRad;
+    return std::fabs(NormalizeAngleRad(tgtRad - curRad)) > 0.03f;
+}
+
 static void ApplyPedTransformOnGameThread(void* ped, const Vec3& pos, const Vec3& rotDeg) {
     if (!ped || reinterpret_cast<uintptr_t>(ped) < 0x10000) return;
     const uintptr_t base = reinterpret_cast<uintptr_t>(ped);
     constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
     const float rad = rotDeg.z * kDegToRad;
 
-    // Zero velocities so physics never slides or drops the actor while moving/rotating.
-    auto* moveSpeed = reinterpret_cast<Vec3*>(base + 0x50); // CPhysical::m_vecMoveSpeed approx safe check below
-    (void)moveSpeed;
+    // Avoid resetting the ped position when only its heading needs to be corrected.
+    int32_t curModel = 0;
+    Vec3 curPos {};
+    bool isBuilding = false;
+    bool needPos = true;
+    if (ReadEntityInfoSafe(ped, curModel, curPos, isBuilding)) {
+        const float dx = curPos.x - pos.x;
+        const float dy = curPos.y - pos.y;
+        const float dz = curPos.z - pos.z;
+        needPos = (dx * dx + dy * dy + dz * dz) > 0.0001f;
+    }
 
-    if (g_setPosn) {
+    if (needPos && g_setPosn) {
         g_setPosn(ped, pos.x, pos.y, pos.z);
-    } else {
-        auto** matSlot = reinterpret_cast<float**>(base + 0x18);
-        if (matSlot && *matSlot && reinterpret_cast<uintptr_t>(*matSlot) >= 0x10000) {
-            float* m = *matSlot;
-            m[12] = pos.x;
-            m[13] = pos.y;
-            m[14] = pos.z;
-        }
     }
 
     if (g_setHeading) {
         g_setHeading(ped, rad);
     }
 
-    // Also update matrix directly for heading Z so orientation responds immediately.
+    // Write the heading matrix after the native setter so orientation is immediately visible.
     auto** matSlot = reinterpret_cast<float**>(base + 0x18);
     if (matSlot && *matSlot && reinterpret_cast<uintptr_t>(*matSlot) >= 0x10000) {
         float* m = *matSlot;
         const float c = std::cos(rad);
         const float s = std::sin(rad);
-        m[0] = c;  m[1] = s;  m[2] = 0.0f;
-        m[4] = -s; m[5] = c;  m[6] = 0.0f;
+        m[0] = c;    m[1] = s;    m[2] = 0.0f;
+        m[4] = -s;   m[5] = c;   m[6] = 0.0f;
         m[8] = 0.0f; m[9] = 0.0f; m[10] = 1.0f;
         m[12] = pos.x;
         m[13] = pos.y;
         m[14] = pos.z;
     }
 
-    // Entity::UpdateRwMatrix/UpdateRwFrame operate on the RenderWare object.
-    // Do not enter those paths for a ped whose clump has not been created.
-    void* rwObject = *reinterpret_cast<void**>(base + 0x20); // CEntity::m_pRwObject
+    // Keep the current repository's RenderWare guard: never update a missing ped clump.
+    void* rwObject = *reinterpret_cast<void**>(base + 0x20);
     if (rwObject && reinterpret_cast<uintptr_t>(rwObject) >= 0x10000) {
         if (g_updateRwMatrix) g_updateRwMatrix(ped);
         if (g_updateRwFrame) g_updateRwFrame(ped);
@@ -1293,9 +1311,6 @@ static bool ApplyActorAnimOnGameThread(SpawnedActorEnt& ent, int64_t nowMs) {
     if (g_uncompressAnim) {
         g_uncompressAnim(hier);
     }
-    if (g_removeAllAnims) {
-        g_removeAllAnims(clump);
-    }
     const int flags = ent.data.animLoop ? (0x02 | 0x04) : 0x01; // LOOP | UPDATE_SPEED or STARTED
     void* assoc = nullptr;
     if (g_blendAnim) {
@@ -1316,6 +1331,27 @@ static bool ApplyActorAnimOnGameThread(SpawnedActorEnt& ent, int64_t nowMs) {
     return false;
 }
 
+static bool ResetActorAnimToIdleOnGameThread(SpawnedActorEnt& ent) {
+    if (!ent.ped || !g_getAnimBlock || !g_getAnim || (!g_blendAnim && !g_addAnim)) return false;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(ent.ped);
+    void* clump = *reinterpret_cast<void**>(base + 0x20);
+    if (!clump || reinterpret_cast<uintptr_t>(clump) < 0x10000) return false;
+    void* block = g_getAnimBlock("ped");
+    if (!block) return false;
+    void* hier = g_getAnim("IDLE_stance", block);
+    if (!hier) return false;
+    if (g_uncompressAnim) g_uncompressAnim(hier);
+    const int flags = 0x02 | 0x04; // LOOP | UPDATE_SPEED
+    void* assoc = g_blendAnim ? g_blendAnim(clump, hier, flags, 8.0f)
+                              : g_addAnim(clump, hier, flags);
+    if (assoc) {
+        WriteLog("ActorAnim reset to IDLE_stance id=%llu assoc=%p",
+                 static_cast<unsigned long long>(ent.data.id), assoc);
+        return true;
+    }
+    return false;
+}
+
 static void DespawnActorHeldProp(SpawnedActorEnt& ent,
                                  const std::unordered_set<void*>* liveObjPool,
                                  bool objPoolValid) {
@@ -1326,57 +1362,33 @@ static void DespawnActorHeldProp(SpawnedActorEnt& ent,
 }
 
 static void UpdateActorHeldPropOnGameThread(SpawnedActorEnt& ent,
-                                            const std::unordered_set<void*>* liveObjPool,
-                                            bool objPoolValid) {
+                                             const std::unordered_set<void*>* liveObjPool,
+                                             bool objPoolValid,
+                                             std::string* outStatus = nullptr) {
     if (ent.data.heldModelId <= 0) {
         DespawnActorHeldProp(ent, liveObjPool, objPoolValid);
         return;
     }
-    // Check if held entity needs respawn (missing, changed model, or streamed out)
-    const bool needRespawn =
-        !ent.heldEnt ||
-        ent.heldModelId != ent.data.heldModelId ||
-        !IsTrackedEntityLive(ent.heldEnt, ent.heldModelId, ent.heldLastPos, liveObjPool, objPoolValid);
+    if (!ent.ped) return;
 
-    if (needRespawn) {
-        DespawnActorHeldProp(ent, liveObjPool, objPoolValid);
-        if (HasObjectCreator() && ent.data.heldModelId > 0 && ent.data.heldModelId < 26000) {
-            if (g_requestModel && g_loadRequested) {
-                g_requestModel(ent.data.heldModelId, 2);
-                g_loadRequested(false);
-            }
-            void* obj = CreateObjectCompat(ent.data.heldModelId);
-            if (obj && reinterpret_cast<uintptr_t>(obj) >= 0x10000) {
-                const uintptr_t obase = reinterpret_cast<uintptr_t>(obj);
-                auto** ovt = *reinterpret_cast<void***>(obj);
-                auto* rwObj = reinterpret_cast<void**>(obase + 0x20);
-                auto* eFlags = reinterpret_cast<uint64_t*>(obase + 0x28);
-                if (eFlags) {
-                    *eFlags |= kEntityVisibleMask;
-                    *eFlags &= ~kEntityUsesCollisionMask; // prop in hand shouldn't block player
-                }
-                if (rwObj && !*rwObj && ovt && ovt[8]) {
-                    reinterpret_cast<CreateRwObjectFn>(ovt[8])(obj);
-                }
-                ent.heldEnt = obj;
-                ent.heldModelId = ent.data.heldModelId;
-                if (g_worldAdd) g_worldAdd(obj);
-            }
-        }
-    }
-
-    if (!ent.heldEnt || !ent.ped) return;
-
-    // Compute hand bone world position (25 = Right Hand, 35 = Left Hand)
+    // Resolve the hand bone before creating/adding the prop to the world.
     Vec3 handPos = ent.data.pos;
     bool gotBone = false;
     if (g_getBonePos) {
         const uint32_t boneId = (ent.data.heldHand == 1) ? 35U : 25U;
-        g_getBonePos(ent.ped, handPos, boneId, false);
-        if (std::isfinite(handPos.x) && std::isfinite(handPos.y) && std::isfinite(handPos.z)) {
-            gotBone = true;
+        Vec3 boneOut = ent.data.pos;
+        g_getBonePos(ent.ped, boneOut, boneId, false);
+        if (std::isfinite(boneOut.x) && std::isfinite(boneOut.y) && std::isfinite(boneOut.z)) {
+            const float bx = boneOut.x - ent.data.pos.x;
+            const float by = boneOut.y - ent.data.pos.y;
+            const float bz = boneOut.z - ent.data.pos.z;
+            if ((bx * bx + by * by + bz * bz) < 25.0f) {
+                handPos = boneOut;
+                gotBone = true;
+            }
         }
     }
+
     constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
     const float hRad = ent.data.rot.z * kDegToRad;
     const float ch = std::cos(hRad);
@@ -1388,21 +1400,86 @@ static void UpdateActorHeldPropOnGameThread(SpawnedActorEnt& ent,
         handPos.z = ent.data.pos.z + 0.05f;
     }
 
-    // Apply rotated fine offset
     const float ox = ent.data.heldOffset.x;
     const float oy = ent.data.heldOffset.y;
     const float oz = ent.data.heldOffset.z;
-    Vec3 finalPos {
+    const Vec3 finalPos {
         handPos.x + ox * ch - oy * sh,
         handPos.y + ox * sh + oy * ch,
         handPos.z + oz
     };
-    Vec3 finalRot {
+    const Vec3 finalRot {
         ent.data.heldRot.x,
         ent.data.heldRot.y,
         ent.data.rot.z + ent.data.heldRot.z
     };
-    Vec3 oneScale { 1.0f, 1.0f, 1.0f };
+    const Vec3 oneScale { 1.0f, 1.0f, 1.0f };
+
+    const bool needRespawn =
+        !ent.heldEnt ||
+        ent.heldModelId != ent.data.heldModelId ||
+        !IsTrackedEntityLive(ent.heldEnt, ent.heldModelId, ent.heldLastPos, liveObjPool, objPoolValid);
+
+    if (needRespawn) {
+        DespawnActorHeldProp(ent, liveObjPool, objPoolValid);
+        if (!HasObjectCreator() || !g_worldAdd) {
+            if (outStatus) *outStatus = "Simbol buat objek pegangan belum tersedia.";
+            return;
+        }
+        if (ent.data.heldModelId <= 0 || ent.data.heldModelId >= 26000 ||
+            !IsModelLoadedInGameInfo(ent.data.heldModelId)) {
+            WriteLog("HeldProp blocked: model info missing ID %d", ent.data.heldModelId);
+            if (outStatus) *outStatus = "ID " + std::to_string(ent.data.heldModelId) +
+                                       " (SA-MP) belum terdaftar di game ini.";
+            return;
+        }
+        if (g_requestModel && g_loadRequested) {
+            const bool loaded = (g_hasModelLoaded != nullptr) ? g_hasModelLoaded(ent.data.heldModelId) : false;
+            if (!loaded) {
+                g_requestModel(ent.data.heldModelId, 2);
+                g_loadRequested(false);
+            }
+        }
+
+        void* obj = CreateObjectCompat(ent.data.heldModelId);
+        if (!obj || reinterpret_cast<uintptr_t>(obj) < 0x10000) {
+            WriteLog("HeldProp create failed ID %d", ent.data.heldModelId);
+            if (outStatus) *outStatus = "Gagal buat objek pegangan ID " +
+                                       std::to_string(ent.data.heldModelId);
+            return;
+        }
+
+        const uintptr_t obase = reinterpret_cast<uintptr_t>(obj);
+        auto** ovt = *reinterpret_cast<void***>(obj);
+        auto* rwObj = reinterpret_cast<void**>(obase + 0x20);
+        auto* eFlags = reinterpret_cast<uint64_t*>(obase + 0x28);
+        if (eFlags) {
+            *eFlags |= kEntityVisibleMask;
+            *eFlags &= ~kEntityUsesCollisionMask;
+        }
+        if (rwObj && !*rwObj && ovt && ovt[8]) {
+            reinterpret_cast<CreateRwObjectFn>(ovt[8])(obj);
+        }
+
+        // Set the final hand transform before CWorld::Add to register its proper sector.
+        ApplyEntityTransformOnGameThread(obj, finalPos, finalRot, oneScale, false);
+        g_worldAdd(obj);
+        ent.heldEnt = obj;
+        ent.heldModelId = ent.data.heldModelId;
+        ent.heldLastPos = finalPos;
+
+        const bool hasRw = (rwObj && *rwObj != nullptr);
+        WriteLog("HeldProp OK id=%llu model=%d ent=%p rw=%p bone=%d",
+                 static_cast<unsigned long long>(ent.data.id),
+                 ent.data.heldModelId, obj, rwObj ? *rwObj : nullptr, gotBone ? 1 : 0);
+        if (outStatus) {
+            *outStatus = hasRw ? ("Pegang OK: " + ent.data.heldName)
+                               : ("Objek ID " + std::to_string(ent.data.heldModelId) +
+                                  " dibuat, tapi mesh 3D kosong.");
+        }
+        return;
+    }
+
     ApplyEntityTransformOnGameThread(ent.heldEnt, finalPos, finalRot, oneScale, false);
     ent.heldLastPos = finalPos;
 }
@@ -1702,11 +1779,12 @@ static void ProcessActorCommandsOnGameThread() {
                     it->second.data.animLabel.clear();
                     it->second.appliedAnimBlock.clear();
                     it->second.appliedAnimName.clear();
-                    if (IsTrackedPedLive(it->second.ped, it->second.modelId, &livePedPool, pedPoolValid) && g_removeAllAnims) {
-                        void* clump = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(it->second.ped) + 0x20);
-                        if (clump) g_removeAllAnims(clump);
+                    if (IsTrackedPedLive(it->second.ped, it->second.modelId, &livePedPool, pedPoolValid)) {
+                        const bool ok = ResetActorAnimToIdleOnGameThread(it->second);
+                        SetActorStatus(ok ? "Anim dihentikan (kembali ke idle)." : "Anim dibersihkan.");
+                    } else {
+                        SetActorStatus("Anim dihentikan.");
                     }
-                    SetActorStatus("Anim dihentikan.");
                 }
                 break;
             }
@@ -1719,8 +1797,9 @@ static void ProcessActorCommandsOnGameThread() {
                     it->second.data.heldOffset = cmd.data.heldOffset;
                     it->second.data.heldRot = cmd.data.heldRot;
                     if (IsTrackedPedLive(it->second.ped, it->second.modelId, &livePedPool, pedPoolValid)) {
-                        UpdateActorHeldPropOnGameThread(it->second, &liveObjPool, objPoolValid);
-                        SetActorStatus("Pegang: " + cmd.data.heldName);
+                        std::string propStatus;
+                        UpdateActorHeldPropOnGameThread(it->second, &liveObjPool, objPoolValid, &propStatus);
+                        SetActorStatus(propStatus.empty() ? ("Pegang: " + cmd.data.heldName) : propStatus);
                     }
                 }
                 break;
@@ -1860,17 +1939,21 @@ static void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowM
             continue;
         }
 
-        // Only re-pin transform if ped drifted from saved position (prevents fighting anim/matrix updates).
-        int32_t curModel = 0;
-        Vec3 curPos {};
-        bool isBld = false;
-        if (ReadEntityInfoSafe(ent.ped, curModel, curPos, isBld)) {
-            const float mx = curPos.x - ent.data.pos.x;
-            const float my = curPos.y - ent.data.pos.y;
-            const float mz = curPos.z - ent.data.pos.z;
-            if (mx * mx + my * my + mz * mz > 0.04f) {
-                ApplyPedTransformOnGameThread(ent.ped, ent.data.pos, ent.data.rot);
+        // Re-pin both position and heading; ped AI can overwrite the saved heading.
+        bool needRepin = NeedsPedHeadingRepin(ent.ped, ent.data.rot.z);
+        if (!needRepin) {
+            int32_t curModel = 0;
+            Vec3 curPos {};
+            bool isBld = false;
+            if (ReadEntityInfoSafe(ent.ped, curModel, curPos, isBld)) {
+                const float mx = curPos.x - ent.data.pos.x;
+                const float my = curPos.y - ent.data.pos.y;
+                const float mz = curPos.z - ent.data.pos.z;
+                needRepin = (mx * mx + my * my + mz * mz > 0.04f);
             }
+        }
+        if (needRepin) {
+            ApplyPedTransformOnGameThread(ent.ped, ent.data.pos, ent.data.rot);
         }
 
         // Retry anim if requested block finished streaming.
