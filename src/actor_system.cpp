@@ -107,6 +107,7 @@ struct SpawnedActorEnt {
     void* heldEnt = nullptr;
     int32_t heldModelId = 0;
     Vec3 heldLastPos {};
+    Vec3 heldLastRot {};
     PlacedActor data {};
 };
 
@@ -129,9 +130,9 @@ void EnqueueActorCmd(const ActorCmd& cmd) {
             }
         }
     }
-    if (cmd.type == ActorCmdType::Transform) {
+    if (cmd.type == ActorCmdType::Transform || cmd.type == ActorCmdType::SetProp) {
         for (ActorCmd& existing : g_actorCmdQueue) {
-            if (existing.type == ActorCmdType::Transform && existing.actorId == cmd.actorId) {
+            if (existing.type == cmd.type && existing.actorId == cmd.actorId) {
                 existing.data = cmd.data;
                 return;
             }
@@ -502,6 +503,7 @@ static void UpdateActorHeldPropOnGameThread(SpawnedActorEnt& ent,
         ent.heldEnt = obj;
         ent.heldModelId = ent.data.heldModelId;
         ent.heldLastPos = finalPos;
+        ent.heldLastRot = finalRot;
 
         const bool hasRw = (rwObj && *rwObj != nullptr);
         WriteLog("HeldProp OK id=%llu model=%d ent=%p rw=%p bone=%d",
@@ -515,8 +517,19 @@ static void UpdateActorHeldPropOnGameThread(SpawnedActorEnt& ent,
         return;
     }
 
-    ApplyEntityTransformOnGameThread(ent.heldEnt, finalPos, finalRot, oneScale, false);
-    ent.heldLastPos = finalPos;
+    const float dpx = finalPos.x - ent.heldLastPos.x;
+    const float dpy = finalPos.y - ent.heldLastPos.y;
+    const float dpz = finalPos.z - ent.heldLastPos.z;
+    const float drx = std::fabs(finalRot.x - ent.heldLastRot.x);
+    const float dry = std::fabs(finalRot.y - ent.heldLastRot.y);
+    const float drz = std::fabs(finalRot.z - ent.heldLastRot.z);
+    const bool changed = (dpx * dpx + dpy * dpy + dpz * dpz > 0.000001f) ||
+                         (drx > 0.05f || dry > 0.05f || drz > 0.05f);
+    if (changed) {
+        ApplyEntityTransformOnGameThread(ent.heldEnt, finalPos, finalRot, oneScale, true);
+        ent.heldLastPos = finalPos;
+        ent.heldLastRot = finalRot;
+    }
 }
 
 static void* SpawnPedOnGameThread(const PlacedActor& actor,
@@ -529,6 +542,11 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor,
     }
     if (actor.modelId <= 0 || actor.modelId > 312) {
         outStatus = "ID skin aktor tidak valid: " + std::to_string(actor.modelId);
+        return nullptr;
+    }
+    if (actor.modelId == 1 || actor.modelId == 2) {
+        outStatus = "Skin ID " + std::to_string(actor.modelId) + " (Truth/Maccer) adalah karakter spesial/cutscene (rawan FC).";
+        WriteLog("SpawnPed blocked special cutscene actor id=%d to prevent FC.", actor.modelId);
         return nullptr;
     }
     // CStreaming::HasModelLoaded is inline in the Android 2.10 headers and is
