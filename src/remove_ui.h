@@ -40,7 +40,11 @@ struct RemoveUiCallbacks {
     std::function<void()> onDuplicateCurrentObject;
     std::function<void(uint64_t objId)> onDeletePlacedObject;
 
-    // Actor callbacks (v0.7.0)
+    // Actor callbacks (v0.7.1: preview mode + freeze fix)
+    std::function<void(ActorGender gender)> onActorSelectGender;
+    std::function<void(int delta)> onActorPreviewStep;
+    std::function<void()> onActorPreviewPick;
+    std::function<void()> onActorPreviewCancel;
     std::function<void(int32_t modelId, const char* name, ActorGender gender)> onSpawnActor;
     std::function<void(uint64_t actorId)> onEditActor;
     std::function<void(uint64_t actorId)> onDuplicateActor;
