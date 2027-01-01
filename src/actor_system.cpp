@@ -65,6 +65,9 @@ static ActorEngineDeps g_deps {};
 #define g_populationRemovePed g_deps.populationRemovePed
 #define g_worldAdd g_deps.worldAdd
 #define g_requestModel g_deps.requestModel
+#define g_requestSpecialChar g_deps.requestSpecialChar
+#define g_hasSpecialCharLoaded g_deps.hasSpecialCharLoaded
+#define g_setSpecialCharDeletable g_deps.setSpecialCharDeletable
 #define g_loadRequested g_deps.loadRequested
 #define g_hasModelLoaded g_deps.hasModelLoaded
 #define g_updateRwMatrix g_deps.updateRwMatrix
@@ -93,6 +96,55 @@ void InitActorSystem(const ActorEngineDeps& deps) {
 // ============================================================
 // ACTOR RUNTIME SYSTEM (v0.7.0)
 // ============================================================
+constexpr int32_t kSpecialCharBaseModelId = 290;
+constexpr int32_t kSpecialCharSlotCount   = 10;
+
+struct SpecialCharSlot {
+    std::string name;
+    int32_t refCount = 0;
+};
+static SpecialCharSlot g_specialSlots[kSpecialCharSlotCount] {};
+
+static int32_t FindOrReserveSpecialSlot(const std::string& specialName, bool* outReused = nullptr) {
+    if (outReused) *outReused = false;
+    if (specialName.empty()) return -1;
+    // Reuse slot already holding this exact special actor name.
+    for (int32_t i = 0; i < kSpecialCharSlotCount; ++i) {
+        if (g_specialSlots[i].name == specialName) {
+            if (outReused) *outReused = true;
+            return i;
+        }
+    }
+    // Otherwise pick an unused slot.
+    for (int32_t i = 0; i < kSpecialCharSlotCount; ++i) {
+        if (g_specialSlots[i].refCount <= 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void AcquireSpecialSlotRef(int32_t runtimeModelId, const std::string& specialName) {
+    const int32_t slot = runtimeModelId - kSpecialCharBaseModelId;
+    if (slot < 0 || slot >= kSpecialCharSlotCount || specialName.empty()) return;
+    g_specialSlots[slot].name = specialName;
+    g_specialSlots[slot].refCount++;
+}
+
+static void ReleaseSpecialSlotRef(int32_t runtimeModelId, const std::string& specialName) {
+    const int32_t slot = runtimeModelId - kSpecialCharBaseModelId;
+    if (slot < 0 || slot >= kSpecialCharSlotCount || specialName.empty()) return;
+    if (g_specialSlots[slot].refCount > 0) {
+        g_specialSlots[slot].refCount--;
+    }
+    if (g_specialSlots[slot].refCount == 0 && g_specialSlots[slot].name == specialName) {
+        g_specialSlots[slot].name.clear();
+        if (g_setSpecialCharDeletable) {
+            g_setSpecialCharDeletable(slot);
+        }
+    }
+}
+
 struct SpawnedActorEnt {
     void* ped = nullptr;
     int32_t modelId = 7;
@@ -534,90 +586,151 @@ static void UpdateActorHeldPropOnGameThread(SpawnedActorEnt& ent,
 
 static void* SpawnPedOnGameThread(const PlacedActor& actor,
                                   std::string& outStatus,
-                                  bool* outWaitingForModel = nullptr) {
+                                  bool* outWaitingForModel = nullptr,
+                                  int32_t* outRuntimeModelId = nullptr) {
     if (outWaitingForModel) *outWaitingForModel = false;
+    if (outRuntimeModelId) *outRuntimeModelId = actor.modelId;
     if (!HasPedCreator()) {
         outStatus = "Simbol spawn aktor belum tersedia.";
         return nullptr;
     }
-    if (actor.modelId <= 0 || actor.modelId > 312) {
-        outStatus = "ID skin aktor tidak valid: " + std::to_string(actor.modelId);
-        return nullptr;
-    }
-    if (actor.modelId == 1 || actor.modelId == 2) {
-        outStatus = "Skin ID " + std::to_string(actor.modelId) + " (Truth/Maccer) adalah karakter spesial/cutscene (rawan FC).";
-        WriteLog("SpawnPed blocked special cutscene actor id=%d to prevent FC.", actor.modelId);
-        return nullptr;
-    }
-    // CStreaming::HasModelLoaded is inline in the Android 2.10 headers and is
-    // commonly not exported as a dynamic symbol. Checking that optional symbol
-    // can silently skip the readiness test. CBaseModelInfo::m_pRwObject is the
-    // authoritative prerequisite used by CPed::SetModelIndex/RpAnimBlendClumpInit.
-    void* modelInfo = nullptr;
-    uint8_t modelType = 0xFF;
-    void* modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo, &modelType);
-    if (!modelInfo) {
-        outStatus = "Data model GTA untuk aktor ID " + std::to_string(actor.modelId) + " tidak tersedia.";
-        WriteLog("SpawnPed blocked: model info missing id=%d table=%p.", actor.modelId, g_modelInfoPtrs);
-        return nullptr;
-    }
-    if (modelType != 7) { // MI_TYPE_PED
-        outStatus = "Model ID " + std::to_string(actor.modelId) + " bukan tipe model ped.";
-        WriteLog("SpawnPed blocked: wrong model type id=%d info=%p type=%u expected=7.",
-                 actor.modelId, modelInfo, static_cast<unsigned>(modelType));
-        return nullptr;
-    }
-    if (!modelRwObject) {
-        if (g_requestModel) {
-            g_requestModel(actor.modelId, 2); // STRFLAG_DONTDELETE
+
+    const bool isSpecial = (actor.gender == ActorGender::Special) || !actor.specialName.empty();
+    int32_t runtimeModelId = actor.modelId;
+    int32_t specialSlot = -1;
+
+    if (isSpecial) {
+        if (actor.specialName.empty()) {
+            outStatus = "Nama karakter spesial kosong.";
+            return nullptr;
         }
-        if (g_loadRequested) {
-            g_loadRequested(false);
+        if (!g_requestSpecialChar) {
+            outStatus = "Simbol RequestSpecialChar belum tersedia di versi GTA SA ini.";
+            WriteLog("SpawnPed special blocked: RequestSpecialChar missing for '%s'.", actor.specialName.c_str());
+            return nullptr;
         }
-        modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo, &modelType);
-    }
-    if (modelType != 7) {
-        outStatus = "Model ID " + std::to_string(actor.modelId) + " bukan tipe model ped.";
-        WriteLog("SpawnPed blocked after streaming: wrong model type id=%d info=%p type=%u expected=7.",
-                 actor.modelId, modelInfo, static_cast<unsigned>(modelType));
-        return nullptr;
-    }
-    if (!modelRwObject) {
-        if (outWaitingForModel) *outWaitingForModel = true;
-        outStatus = "Memuat model aktor ID " + std::to_string(actor.modelId) + "...";
-        static int32_t lastWaitModelId = -1;
-        static int64_t lastWaitLogMs = 0;
-        const int64_t waitNow = NowMs();
-        if (lastWaitModelId != actor.modelId || waitNow - lastWaitLogMs >= 1000) {
-            WriteLog("SpawnPed deferred: model RW object not ready id=%d info=%p request=%p load=%p hasLoadedSym=%p.",
-                     actor.modelId, modelInfo,
-                     reinterpret_cast<void*>(g_requestModel),
-                     reinterpret_cast<void*>(g_loadRequested),
-                     reinterpret_cast<void*>(g_hasModelLoaded));
-            lastWaitModelId = actor.modelId;
-            lastWaitLogMs = waitNow;
+        bool reusedSlot = false;
+        specialSlot = FindOrReserveSpecialSlot(actor.specialName, &reusedSlot);
+        if (specialSlot < 0) {
+            outStatus = "Slot karakter spesial penuh (maks 10 karakter unik aktif).";
+            return nullptr;
         }
-        return nullptr;
+        runtimeModelId = kSpecialCharBaseModelId + specialSlot;
+        if (outRuntimeModelId) *outRuntimeModelId = runtimeModelId;
+
+        void* modelInfo = nullptr;
+        uint8_t modelType = 0xFF;
+        void* modelRwObject = GetPedModelRwObject(runtimeModelId, &modelInfo, &modelType);
+        const bool specialReady = (!g_hasSpecialCharLoaded || g_hasSpecialCharLoaded(specialSlot));
+
+        if (!reusedSlot || !modelRwObject || !specialReady) {
+            if (!reusedSlot && !g_specialSlots[specialSlot].name.empty() && g_specialSlots[specialSlot].name != actor.specialName) {
+                if (g_setSpecialCharDeletable) {
+                    g_setSpecialCharDeletable(specialSlot);
+                }
+            }
+            g_specialSlots[specialSlot].name = actor.specialName;
+            g_requestSpecialChar(specialSlot, actor.specialName.c_str(), 2); // STRFLAG_DONTDELETE
+            if (g_loadRequested) g_loadRequested(false);
+            modelRwObject = GetPedModelRwObject(runtimeModelId, &modelInfo, &modelType);
+        }
+        const bool specialReadyAfter = (!g_hasSpecialCharLoaded || g_hasSpecialCharLoaded(specialSlot));
+        if (!modelInfo || modelType != 7) {
+            outStatus = "Slot spesial ID " + std::to_string(runtimeModelId) + " belum siap (" + actor.specialName + ").";
+            WriteLog("SpawnPed special blocked: slot=%d model=%d name='%s' info=%p type=%u.",
+                     specialSlot, runtimeModelId, actor.specialName.c_str(), modelInfo, static_cast<unsigned>(modelType));
+            return nullptr;
+        }
+        if (!modelRwObject || !specialReadyAfter) {
+            if (outWaitingForModel) *outWaitingForModel = true;
+            outStatus = "Memuat karakter spesial: " + actor.name + "...";
+            WriteLog("SpawnPed special deferred: slot=%d model=%d name='%s' rw=%p ready=%d.",
+                     specialSlot, runtimeModelId, actor.specialName.c_str(), modelRwObject, specialReadyAfter ? 1 : 0);
+            return nullptr;
+        }
+        WriteLog("SpawnPed special preflight passed: slot=%d model=%d name='%s' info=%p rw=%p.",
+                 specialSlot, runtimeModelId, actor.specialName.c_str(), modelInfo, modelRwObject);
+    } else {
+        if (actor.modelId <= 0 || actor.modelId > 312) {
+            outStatus = "ID skin aktor tidak valid: " + std::to_string(actor.modelId);
+            return nullptr;
+        }
+        if (actor.modelId == 1 || actor.modelId == 2) {
+            outStatus = "Skin ID " + std::to_string(actor.modelId) + " lama (Truth/Maccer) silakan spawn ulang dari tab SPESIAL.";
+            WriteLog("SpawnPed blocked legacy special cutscene actor id=%d to prevent FC.", actor.modelId);
+            return nullptr;
+        }
+        // CStreaming::HasModelLoaded is inline in the Android 2.10 headers and is
+        // commonly not exported as a dynamic symbol. Checking that optional symbol
+        // can silently skip the readiness test. CBaseModelInfo::m_pRwObject is the
+        // authoritative prerequisite used by CPed::SetModelIndex/RpAnimBlendClumpInit.
+        void* modelInfo = nullptr;
+        uint8_t modelType = 0xFF;
+        void* modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo, &modelType);
+        if (!modelInfo) {
+            outStatus = "Data model GTA untuk aktor ID " + std::to_string(actor.modelId) + " tidak tersedia.";
+            WriteLog("SpawnPed blocked: model info missing id=%d table=%p.", actor.modelId, g_modelInfoPtrs);
+            return nullptr;
+        }
+        if (modelType != 7) { // MI_TYPE_PED
+            outStatus = "Model ID " + std::to_string(actor.modelId) + " bukan tipe model ped.";
+            WriteLog("SpawnPed blocked: wrong model type id=%d info=%p type=%u expected=7.",
+                     actor.modelId, modelInfo, static_cast<unsigned>(modelType));
+            return nullptr;
+        }
+        if (!modelRwObject) {
+            if (g_requestModel) {
+                g_requestModel(actor.modelId, 2); // STRFLAG_DONTDELETE
+            }
+            if (g_loadRequested) {
+                g_loadRequested(false);
+            }
+            modelRwObject = GetPedModelRwObject(actor.modelId, &modelInfo, &modelType);
+        }
+        if (modelType != 7) {
+            outStatus = "Model ID " + std::to_string(actor.modelId) + " bukan tipe model ped.";
+            WriteLog("SpawnPed blocked after streaming: wrong model type id=%d info=%p type=%u expected=7.",
+                     actor.modelId, modelInfo, static_cast<unsigned>(modelType));
+            return nullptr;
+        }
+        if (!modelRwObject) {
+            if (outWaitingForModel) *outWaitingForModel = true;
+            outStatus = "Memuat model aktor ID " + std::to_string(actor.modelId) + "...";
+            static int32_t lastWaitModelId = -1;
+            static int64_t lastWaitLogMs = 0;
+            const int64_t waitNow = NowMs();
+            if (lastWaitModelId != actor.modelId || waitNow - lastWaitLogMs >= 1000) {
+                WriteLog("SpawnPed deferred: model RW object not ready id=%d info=%p request=%p load=%p hasLoadedSym=%p.",
+                         actor.modelId, modelInfo,
+                         reinterpret_cast<void*>(g_requestModel),
+                         reinterpret_cast<void*>(g_loadRequested),
+                         reinterpret_cast<void*>(g_hasModelLoaded));
+                lastWaitModelId = actor.modelId;
+                lastWaitLogMs = waitNow;
+            }
+            return nullptr;
+        }
+        WriteLog("SpawnPed preflight passed: id=%d modelInfo=%p modelType=%u rwTemplate=%p.",
+                 actor.modelId, modelInfo, static_cast<unsigned>(modelType), modelRwObject);
     }
 
-    WriteLog("SpawnPed preflight passed: id=%d modelInfo=%p modelType=%u rwTemplate=%p.",
-             actor.modelId, modelInfo, static_cast<unsigned>(modelType), modelRwObject);
     const int pedType = (actor.gender == ActorGender::Female) ? 5 : 4; // CIVFEMALE : CIVMALE
     void* ped = nullptr;
     if (g_popAddPed) {
         // Primary path: GTA SA's own safe factory (handles pool stride, AI init, and CWorld::Add cleanly).
-        ped = g_popAddPed(pedType, static_cast<uint32_t>(actor.modelId), actor.pos, false);
+        ped = g_popAddPed(pedType, static_cast<uint32_t>(runtimeModelId), actor.pos, false);
     } else if (g_civPedNew && g_civPedCtor) {
         ped = g_civPedNew(0x900);
         if (ped) {
-            g_civPedCtor(ped, pedType, static_cast<uint32_t>(actor.modelId));
+            g_civPedCtor(ped, pedType, static_cast<uint32_t>(runtimeModelId));
             if (g_worldAdd) g_worldAdd(ped);
         }
     }
 
     if (!ped || reinterpret_cast<uintptr_t>(ped) < 0x10000) {
-        WriteLog("SpawnPed failed for model ID %d.", actor.modelId);
-        outStatus = "Gagal spawn aktor ID " + std::to_string(actor.modelId) + ".";
+        WriteLog("SpawnPed failed for model ID %d (special='%s').", runtimeModelId, actor.specialName.c_str());
+        outStatus = isSpecial ? ("Gagal spawn spesial: " + actor.name + ".")
+                              : ("Gagal spawn aktor ID " + std::to_string(runtimeModelId) + ".");
         return nullptr;
     }
 
@@ -625,10 +738,13 @@ static void* SpawnPedOnGameThread(const PlacedActor& actor,
     // If the factory returned a partial entity, remove it through the engine API.
     void* pedRwObject = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(ped) + 0x20);
     if (!pedRwObject || reinterpret_cast<uintptr_t>(pedRwObject) < 0x10000) {
-        WriteLog("SpawnPed rejected partial ped: model=%d ped=%p rw=%p.", actor.modelId, ped, pedRwObject);
+        WriteLog("SpawnPed rejected partial ped: model=%d ped=%p rw=%p.", runtimeModelId, ped, pedRwObject);
         if (g_populationRemovePed) g_populationRemovePed(ped);
-        outStatus = "Model aktor ID " + std::to_string(actor.modelId) + " belum memiliki clump.";
+        outStatus = "Model aktor ID " + std::to_string(runtimeModelId) + " belum memiliki clump.";
         return nullptr;
+    }
+    if (isSpecial) {
+        AcquireSpecialSlotRef(runtimeModelId, actor.specialName);
     }
 
     if (g_setCharCreatedBy) {
@@ -685,17 +801,21 @@ void ProcessActorCommandsOnGameThread() {
                 DespawnActorHeldProp(g_previewActor, &liveObjPool, objPoolValid);
                 if (g_previewActor.ped) {
                     DespawnPedOnGameThread(g_previewActor.ped, g_previewActor.modelId, &livePedPool, pedPoolValid);
+                    ReleaseSpecialSlotRef(g_previewActor.modelId, g_previewActor.data.specialName);
                 }
                 g_previewActor = {};
                 bool waitingForModel = false;
-                void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel);
+                int32_t rtModelId = cmd.data.modelId;
+                void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel, &rtModelId);
                 if (ped) {
                     g_previewActor.ped = ped;
-                    g_previewActor.modelId = cmd.data.modelId;
+                    g_previewActor.modelId = rtModelId;
                     g_previewActor.lastPos = cmd.data.pos;
                     g_previewActor.data = cmd.data;
                     livePedPool.insert(ped);
-                    SetActorStatus("Preview: " + cmd.data.name + " (ID " + std::to_string(cmd.data.modelId) + ")");
+                    SetActorStatus(!cmd.data.specialName.empty()
+                        ? ("Preview: " + cmd.data.name + " [" + cmd.data.specialName + "]")
+                        : ("Preview: " + cmd.data.name + " (ID " + std::to_string(rtModelId) + ")"));
                 } else if (waitingForModel) {
                     g_pendingPreviewData = cmd.data;
                     g_pendingPreview = true;
@@ -712,10 +832,15 @@ void ProcessActorCommandsOnGameThread() {
                 if (itOld != g_spawnedActors.end()) {
                     DespawnActorHeldProp(itOld->second, &liveObjPool, objPoolValid);
                     DespawnPedOnGameThread(itOld->second.ped, itOld->second.modelId, &livePedPool, pedPoolValid);
+                    ReleaseSpecialSlotRef(itOld->second.modelId, itOld->second.data.specialName);
                     g_spawnedActors.erase(itOld);
                 }
                 SpawnedActorEnt ent;
-                if (g_previewActor.ped && g_previewActor.modelId == cmd.data.modelId) {
+                const bool matchesPreview = g_previewActor.ped &&
+                    (!cmd.data.specialName.empty()
+                        ? (g_previewActor.data.specialName == cmd.data.specialName)
+                        : (g_previewActor.data.specialName.empty() && g_previewActor.modelId == cmd.data.modelId));
+                if (matchesPreview) {
                     ent = std::move(g_previewActor);
                     g_previewActor = {};
                     ent.data = cmd.data;
@@ -723,15 +848,19 @@ void ProcessActorCommandsOnGameThread() {
                     ent.respawnRetryMs = 0;
                     ApplyPedTransformOnGameThread(ent.ped, cmd.data.pos, cmd.data.rot);
                     g_spawnedActors[cmd.actorId] = std::move(ent);
-                    SetActorStatus("Aktor dipilih: " + cmd.data.name + " (ID " + std::to_string(cmd.data.modelId) + ")");
+                    SetActorStatus(!cmd.data.specialName.empty()
+                        ? ("Aktor dipilih: " + cmd.data.name + " [" + cmd.data.specialName + "]")
+                        : ("Aktor dipilih: " + cmd.data.name + " (ID " + std::to_string(ent.modelId) + ")"));
                 } else {
                     if (g_previewActor.ped) {
                         DespawnPedOnGameThread(g_previewActor.ped, g_previewActor.modelId, &livePedPool, pedPoolValid);
+                        ReleaseSpecialSlotRef(g_previewActor.modelId, g_previewActor.data.specialName);
                     }
                     g_previewActor = {};
                     bool waitingForModel = false;
-                    void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel);
-                    ent.modelId = cmd.data.modelId;
+                    int32_t rtModelId = cmd.data.modelId;
+                    void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel, &rtModelId);
+                    ent.modelId = rtModelId;
                     ent.lastPos = cmd.data.pos;
                     ent.data = cmd.data;
                     if (ped) {
@@ -756,6 +885,7 @@ void ProcessActorCommandsOnGameThread() {
                 DespawnActorHeldProp(g_previewActor, &liveObjPool, objPoolValid);
                 if (g_previewActor.ped) {
                     DespawnPedOnGameThread(g_previewActor.ped, g_previewActor.modelId, &livePedPool, pedPoolValid);
+                    ReleaseSpecialSlotRef(g_previewActor.modelId, g_previewActor.data.specialName);
                 }
                 g_previewActor = {};
                 SetActorStatus("Preview aktor dibatalkan.");
@@ -766,12 +896,14 @@ void ProcessActorCommandsOnGameThread() {
                 if (itOld != g_spawnedActors.end()) {
                     DespawnActorHeldProp(itOld->second, &liveObjPool, objPoolValid);
                     DespawnPedOnGameThread(itOld->second.ped, itOld->second.modelId, &livePedPool, pedPoolValid);
+                    ReleaseSpecialSlotRef(itOld->second.modelId, itOld->second.data.specialName);
                     g_spawnedActors.erase(itOld);
                 }
                 bool waitingForModel = false;
-                void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel);
+                int32_t rtModelId = cmd.data.modelId;
+                void* ped = SpawnPedOnGameThread(cmd.data, status, &waitingForModel, &rtModelId);
                 SpawnedActorEnt ent;
-                ent.modelId = cmd.data.modelId;
+                ent.modelId = rtModelId;
                 ent.lastPos = cmd.data.pos;
                 ent.data = cmd.data;
                 if (ped) {
@@ -872,6 +1004,7 @@ void ProcessActorCommandsOnGameThread() {
                 if (it != g_spawnedActors.end()) {
                     DespawnActorHeldProp(it->second, &liveObjPool, objPoolValid);
                     DespawnPedOnGameThread(it->second.ped, it->second.modelId, &livePedPool, pedPoolValid);
+                    ReleaseSpecialSlotRef(it->second.modelId, it->second.data.specialName);
                     g_spawnedActors.erase(it);
                     SetActorStatus("Aktor dihapus.");
                 }
@@ -899,16 +1032,18 @@ void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowMs) {
     if (g_pendingPreview && nowMs >= g_pendingPreviewRetryMs) {
         std::string status;
         bool waitingForModel = false;
-        void* ped = SpawnPedOnGameThread(g_pendingPreviewData, status, &waitingForModel);
+        int32_t rtModelId = g_pendingPreviewData.modelId;
+        void* ped = SpawnPedOnGameThread(g_pendingPreviewData, status, &waitingForModel, &rtModelId);
         if (ped) {
             g_previewActor.ped = ped;
-            g_previewActor.modelId = g_pendingPreviewData.modelId;
+            g_previewActor.modelId = rtModelId;
             g_previewActor.lastPos = g_pendingPreviewData.pos;
             g_previewActor.data = g_pendingPreviewData;
             g_pendingPreview = false;
             livePedPool.insert(ped);
-            SetActorStatus("Preview: " + g_pendingPreviewData.name +
-                           " (ID " + std::to_string(g_pendingPreviewData.modelId) + ")");
+            SetActorStatus(!g_pendingPreviewData.specialName.empty()
+                ? ("Preview: " + g_pendingPreviewData.name + " [" + g_pendingPreviewData.specialName + "]")
+                : ("Preview: " + g_pendingPreviewData.name + " (ID " + std::to_string(rtModelId) + ")"));
             WriteLog("Actor preview ready after streaming: model=%d ped=%p.",
                      g_pendingPreviewData.modelId, ped);
         } else if (waitingForModel) {
@@ -935,9 +1070,11 @@ void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowMs) {
             if (nowMs >= ent.respawnRetryMs) {
                 std::string waitStatus;
                 bool stillWaitingForModel = false;
-                void* ped = SpawnPedOnGameThread(ent.data, waitStatus, &stillWaitingForModel);
+                int32_t rtModelId = ent.data.modelId;
+                void* ped = SpawnPedOnGameThread(ent.data, waitStatus, &stillWaitingForModel, &rtModelId);
                 if (ped) {
                     ent.ped = ped;
+                    ent.modelId = rtModelId;
                     ent.waitingForModel = false;
                     ent.respawnFailCount = 0;
                     ent.respawnRetryMs = 0;
@@ -972,9 +1109,12 @@ void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowMs) {
         if (!IsTrackedPedLive(ent.ped, ent.modelId, &livePedPool, pedPoolValid)) {
             if (distSq <= 220.0f * 220.0f && ent.respawnFailCount < 3 && nowMs >= ent.respawnRetryMs) {
                 std::string dummy;
-                void* ped = SpawnPedOnGameThread(ent.data, dummy);
+                ReleaseSpecialSlotRef(ent.modelId, ent.data.specialName);
+                int32_t rtModelId = ent.data.modelId;
+                void* ped = SpawnPedOnGameThread(ent.data, dummy, nullptr, &rtModelId);
                 if (ped) {
                     ent.ped = ped;
+                    ent.modelId = rtModelId;
                     ent.respawnFailCount = 0;
                     ent.respawnRetryMs = 0;
                     ent.appliedAnimBlock.clear();

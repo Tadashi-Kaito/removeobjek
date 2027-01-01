@@ -72,6 +72,9 @@ using GetPoolObjFn         = void* (*)(int);
 using CalcScreenCoors6Fn   = bool (*)(const Vec3&, Vec3*, float*, float*, bool, bool);
 using CalcScreenCoors4Fn   = bool (*)(const Vec3&, Vec3*, float*, float*);
 using RequestModelFn       = void (*)(int, int);
+using RequestSpecialCharFn = void (*)(int, const char*, int);
+using HasSpecialCharLoadedFn = bool (*)(int);
+using SetSpecialCharDelFn  = void (*)(int);
 using LoadRequestedFn      = void (*)(bool);
 using HasModelLoadedFn     = bool (*)(int);
 using ObjectCreate1Fn      = void* (*)(int);
@@ -139,6 +142,9 @@ static CalcScreenCoors4Fn   g_calcScreenCoors4 = nullptr;
 static volatile uint8_t*    g_userPause = nullptr;
 static volatile uint8_t*    g_codePause = nullptr;
 static RequestModelFn       g_requestModel = nullptr;
+static RequestSpecialCharFn g_requestSpecialChar = nullptr;
+static HasSpecialCharLoadedFn g_hasSpecialCharLoaded = nullptr;
+static SetSpecialCharDelFn  g_setSpecialCharDeletable = nullptr;
 static LoadRequestedFn      g_loadRequested = nullptr;
 static HasModelLoadedFn     g_hasModelLoaded = nullptr;
 static ObjectCreate1Fn      g_objectCreate1 = nullptr;
@@ -2409,15 +2415,6 @@ static void SetupCallbacks() {
     // synchronously on that same thread, so they must not lock g_stateMutex again.
     // --- Actor callbacks (v0.7.2: prevent UI callback self-deadlock) ---
     auto enqueueActorPreviewCurrent = []() {
-        const PedCatalogEntry* list = (g_state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
-        const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
-        if (count == 0) return;
-        const size_t idx = g_state.actorPreviewIndex % count;
-        const PedCatalogEntry& e = list[idx];
-        g_state.actorPreviewModelId = e.modelId;
-        g_state.actorPreviewName = e.name;
-        g_state.actorPreviewTag = e.tag;
-
         if (!g_state.hasActorPreviewAnchor) {
             g_state.actorPreviewAnchorPos = {
                 g_playerX.load(std::memory_order_relaxed) + 2.5f,
@@ -2429,11 +2426,32 @@ static void SetupCallbacks() {
 
         PlacedActor prev;
         prev.id = 0;
-        prev.modelId = e.modelId;
-        prev.name = e.name;
         prev.gender = g_state.actorGender;
         prev.pos = g_state.actorPreviewAnchorPos;
         prev.rot = { 0.0f, 0.0f, 0.0f };
+
+        if (g_state.actorGender == ActorGender::Special) {
+            if (kSpecialPedCount == 0) return;
+            const size_t idx = g_state.actorPreviewIndex % kSpecialPedCount;
+            const SpecialPedCatalogEntry& e = kSpecialPeds[idx];
+            g_state.actorPreviewModelId = 290;
+            g_state.actorPreviewName = e.name;
+            g_state.actorPreviewTag = e.tag;
+            prev.modelId = 290;
+            prev.specialName = e.specialName;
+            prev.name = e.name;
+        } else {
+            const PedCatalogEntry* list = (g_state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
+            const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
+            if (count == 0) return;
+            const size_t idx = g_state.actorPreviewIndex % count;
+            const PedCatalogEntry& e = list[idx];
+            g_state.actorPreviewModelId = e.modelId;
+            g_state.actorPreviewName = e.name;
+            g_state.actorPreviewTag = e.tag;
+            prev.modelId = e.modelId;
+            prev.name = e.name;
+        }
         g_state.actorStatus = "Memuat preview: " + prev.name + "...";
         EnqueueActorCmd({ ActorCmdType::Preview, 0, prev });
     };
@@ -2452,7 +2470,8 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorPreviewStep = [enqueueActorPreviewCurrent](int delta) {
-        const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
+        const size_t count = (g_state.actorGender == ActorGender::Special) ? kSpecialPedCount
+                           : (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
         if (count == 0) return;
         // Stop at catalog boundaries instead of wrapping ID 7 directly to the
         // last male entry (ID 294), which was present in the previous crash dump.
@@ -2470,16 +2489,23 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorPreviewPick = []() {
-        const PedCatalogEntry* list = (g_state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
-        const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
-        if (count == 0) return;
-        const PedCatalogEntry& e = list[g_state.actorPreviewIndex % count];
-
         PlacedActor a;
         a.id = g_state.nextActorId++;
-        a.modelId = e.modelId;
-        a.name = e.name;
         a.gender = g_state.actorGender;
+        if (g_state.actorGender == ActorGender::Special) {
+            if (kSpecialPedCount == 0) return;
+            const SpecialPedCatalogEntry& e = kSpecialPeds[g_state.actorPreviewIndex % kSpecialPedCount];
+            a.modelId = 290;
+            a.specialName = e.specialName;
+            a.name = e.name;
+        } else {
+            const PedCatalogEntry* list = (g_state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
+            const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
+            if (count == 0) return;
+            const PedCatalogEntry& e = list[g_state.actorPreviewIndex % count];
+            a.modelId = e.modelId;
+            a.name = e.name;
+        }
         a.pos = g_state.hasActorPreviewAnchor ? g_state.actorPreviewAnchorPos : Vec3 {
             g_playerX.load(std::memory_order_relaxed) + 2.5f,
             g_playerY.load(std::memory_order_relaxed),
@@ -2520,6 +2546,29 @@ static void SetupCallbacks() {
         g_state.editingExistingActor = false;
         g_state.actorView = ActorView::Transform;
         g_state.actorStatus = "Spawn aktor: " + a.name;
+        EnqueueActorCmd({ ActorCmdType::Spawn, a.id, a });
+    };
+
+    g_callbacks.onSpawnSpecialActor = [](const char* specialName, const char* name) {
+        if (!specialName || !specialName[0]) return;
+        PlacedActor a;
+        a.id = g_state.nextActorId++;
+        a.modelId = 290;
+        a.specialName = specialName;
+        a.name = name ? name : specialName;
+        a.gender = ActorGender::Special;
+        a.pos = {
+            g_playerX.load(std::memory_order_relaxed) + 2.5f,
+            g_playerY.load(std::memory_order_relaxed),
+            g_playerZ.load(std::memory_order_relaxed)
+        };
+        a.rot = { 0.0f, 0.0f, 0.0f };
+        g_state.actors.push_back(a);
+        g_state.draftActor = a;
+        g_state.originalEditActor = a;
+        g_state.editingExistingActor = false;
+        g_state.actorView = ActorView::Transform;
+        g_state.actorStatus = "Spawn spesial: " + a.name;
         EnqueueActorCmd({ ActorCmdType::Spawn, a.id, a });
     };
 
@@ -3011,6 +3060,9 @@ ON_MOD_LOAD() {
         g_userPause          = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_UserPauseE"));
         g_codePause          = reinterpret_cast<volatile uint8_t*>(aml->GetSym(gameLib, "_ZN6CTimer11m_CodePauseE"));
         g_requestModel       = reinterpret_cast<RequestModelFn>(aml->GetSym(gameLib, "_ZN10CStreaming12RequestModelEii"));
+        g_requestSpecialChar = reinterpret_cast<RequestSpecialCharFn>(aml->GetSym(gameLib, "_ZN10CStreaming18RequestSpecialCharEiPKci"));
+        g_hasSpecialCharLoaded = reinterpret_cast<HasSpecialCharLoadedFn>(aml->GetSym(gameLib, "_ZN10CStreaming20HasSpecialCharLoadedEi"));
+        g_setSpecialCharDeletable = reinterpret_cast<SetSpecialCharDelFn>(aml->GetSym(gameLib, "_ZN10CStreaming25SetSpecialCharIsDeletableEi"));
         g_loadRequested      = reinterpret_cast<LoadRequestedFn>(aml->GetSym(gameLib, "_ZN10CStreaming22LoadAllRequestedModelsEb"));
         g_hasModelLoaded     = reinterpret_cast<HasModelLoadedFn>(aml->GetSym(gameLib, "_ZN10CStreaming14HasModelLoadedEi"));
         g_objectCreate1      = reinterpret_cast<ObjectCreate1Fn>(aml->GetSym(gameLib, "_ZN7CObject6CreateEi"));
@@ -3082,6 +3134,9 @@ ON_MOD_LOAD() {
         actorDeps.populationRemovePed = g_populationRemovePed;
         actorDeps.worldAdd = g_worldAdd;
         actorDeps.requestModel = g_requestModel;
+        actorDeps.requestSpecialChar = g_requestSpecialChar;
+        actorDeps.hasSpecialCharLoaded = g_hasSpecialCharLoaded;
+        actorDeps.setSpecialCharDeletable = g_setSpecialCharDeletable;
         actorDeps.loadRequested = g_loadRequested;
         actorDeps.hasModelLoaded = g_hasModelLoaded;
         actorDeps.updateRwMatrix = g_updateRwMatrix;
@@ -3104,6 +3159,10 @@ ON_MOD_LOAD() {
 
         g_state.hasPedCreate = HasPedCreator();
         g_state.hasAnimApi   = (g_getAnimBlock != nullptr && g_getAnim != nullptr && (g_addAnim != nullptr || g_blendAnim != nullptr));
+        WriteLog("SpecialCharSymbols: reqSpecial=%p hasSpecial=%p delSpecial=%p",
+                 reinterpret_cast<void*>(g_requestSpecialChar),
+                 reinterpret_cast<void*>(g_hasSpecialCharLoaded),
+                 reinterpret_cast<void*>(g_setSpecialCharDeletable));
         WriteLog("ActorSymbols: pedPool=%p getPed=%p civNew=%p civCtor=%p popAdd=%p popRemove=%p setPosn=%p setHdg=%p pedSetHdg=%p pedSetAim=%p createdBy=%p bonePos=%p animBlk=%p animIdx=%p getAnim=%p addAnim=%p blendAnim=%p remAnim=%p",
                  reinterpret_cast<void*>(g_pedPoolPtr),
                  reinterpret_cast<void*>(g_getPed),

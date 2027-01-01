@@ -57,6 +57,9 @@ struct ActorEngineDeps {
     void (*populationRemovePed)(void*) = nullptr;
     void (*worldAdd)(void*) = nullptr;
     void (*requestModel)(int, int) = nullptr;
+    void (*requestSpecialChar)(int, const char*, int) = nullptr;
+    bool (*hasSpecialCharLoaded)(int) = nullptr;
+    void (*setSpecialCharDeletable)(int) = nullptr;
     void (*loadRequested)(bool) = nullptr;
     bool (*hasModelLoaded)(int) = nullptr;
     void (*updateRwMatrix)(void*) = nullptr;

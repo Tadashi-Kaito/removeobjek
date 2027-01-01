@@ -11,6 +11,12 @@ struct PedCatalogEntry {
     const char* tag;
 };
 
+struct SpecialPedCatalogEntry {
+    const char* specialName; // GTA SA internal model name in gta3.img (e.g. "truth", "maccer")
+    const char* name;
+    const char* tag;
+};
+
 struct AnimCatalogEntry {
     const char* category;
     const char* label;
@@ -88,7 +94,6 @@ inline constexpr PedCatalogEntry kMalePeds[] = {
     { 285, "Pasukan SWAT",                 "Polisi" },
     { 286, "Agen FBI",                     "Polisi" },
     { 287, "Tentara (Army)",               "Militer" },
-    { 294, "Wu Zi Mu (Jas Hitam)",         "Bisnis" },
 };
 inline constexpr size_t kMalePedCount = sizeof(kMalePeds) / sizeof(kMalePeds[0]);
 
@@ -146,6 +151,42 @@ inline constexpr PedCatalogEntry kFemalePeds[] = {
     { 263, "Wanita Asia Kasual",           "Kasual" },
 };
 inline constexpr size_t kFemalePedCount = sizeof(kFemalePeds) / sizeof(kFemalePeds[0]);
+
+// ============================================================
+// KATALOG AKTOR SPESIAL (GTA SA Special / Story Actors)
+// Dimuat aman via CStreaming::RequestSpecialChar ke slot 0..9 (model 290..299)
+// ============================================================
+inline constexpr SpecialPedCatalogEntry kSpecialPeds[] = {
+    { "truth",   "The Truth",             "Cerita" },
+    { "maccer",  "Maccer",                "Cerita" },
+    { "sweet",   "Sweet Johnson",         "Cerita" },
+    { "smoke",   "Big Smoke",             "Cerita" },
+    { "ryder",   "Ryder",                 "Cerita" },
+    { "tenpen",  "Frank Tenpenny",        "CRASH" },
+    { "pulaski", "Eddie Pulaski",         "CRASH" },
+    { "hern",    "Jimmy Hernandez",       "CRASH" },
+    { "cesar",   "Cesar Vialpando",       "Cerita" },
+    { "kendl",   "Kendl Johnson",         "Cerita" },
+    { "cat",     "Catalina",              "Cerita" },
+    { "wuzimu",  "Wu Zi Mu (Woozie)",     "Triad" },
+    { "torino",  "Mike Toreno",           "Cerita" },
+    { "ogloc",   "OG Loc",                "Cerita" },
+    { "maddogg", "Madd Dogg",             "Cerita" },
+    { "zero",    "Zero",                  "Cerita" },
+    { "jizzy",   "Jizzy B.",              "Loco" },
+    { "tbone",   "T-Bone Mendez",         "Loco" },
+    { "paul",    "Kent Paul",             "Cerita" },
+    { "rose",    "Ken Rosenberg",         "Cerita" },
+    { "sindaco", "Johnny Sindacco",       "Mafia" },
+    { "emmet",   "Emmet",                 "Grove" },
+    { "andre",   "Andre",                 "Cerita" },
+    { "bb",      "Big Bear (Besar)",      "Cerita" },
+    { "bbthin",  "Big Bear (Kurus)",      "Cerita" },
+    { "jethro",  "Jethro",                "Cerita" },
+    { "dwaine",  "Dwaine",                "Cerita" },
+    { "janitor", "Janitor Kasino",        "Staf" },
+};
+inline constexpr size_t kSpecialPedCount = sizeof(kSpecialPeds) / sizeof(kSpecialPeds[0]);
 
 // ============================================================
 // KATALOG ANIMASI AKTOR (60+ Built-in GTA SA IFP Animations)

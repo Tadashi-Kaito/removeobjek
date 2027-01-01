@@ -1067,9 +1067,10 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
     // 1. HOME: List Aktor Ter-spawn + Tombol Spawn Male/Female
     // ========================================================
     if (state.actorView == ActorView::Home) {
+        const float thirdW = (availW - sp * 2.0f) / 3.0f;
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
-        if (ImGui::Button("+ Spawn MALE##act_go_male", ImVec2(halfW, 38.0f * s)) && ScrollClickAllowed()) {
+        if (ImGui::Button("+ MALE##act_go_male", ImVec2(thirdW, 38.0f * s)) && ScrollClickAllowed()) {
             if (cb.onActorSelectGender) {
                 cb.onActorSelectGender(ActorGender::Male);
             } else {
@@ -1081,11 +1082,23 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.75f, 0.25f, 0.55f, 1.0f), btnAlpha));
         ImGui::PushStyleColor(ImGuiCol_Text, kText);
-        if (ImGui::Button("+ Spawn FEMALE##act_go_female", ImVec2(halfW, 38.0f * s)) && ScrollClickAllowed()) {
+        if (ImGui::Button("+ FEMALE##act_go_female", ImVec2(thirdW, 38.0f * s)) && ScrollClickAllowed()) {
             if (cb.onActorSelectGender) {
                 cb.onActorSelectGender(ActorGender::Female);
             } else {
                 state.actorGender = ActorGender::Female;
+                state.actorView = ActorView::Preview;
+            }
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.80f, 0.55f, 0.12f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("+ SPESIAL##act_go_special", ImVec2(thirdW, 38.0f * s)) && ScrollClickAllowed()) {
+            if (cb.onActorSelectGender) {
+                cb.onActorSelectGender(ActorGender::Special);
+            } else {
+                state.actorGender = ActorGender::Special;
                 state.actorView = ActorView::Preview;
             }
         }
@@ -1098,20 +1111,27 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         BeginTouchScrollChild("##actor_home_list", ImVec2(0, 0), s);
         if (state.actors.empty()) {
             ImGui::TextColored(kMuted, "Belum ada aktor di-spawn.");
-            ImGui::TextColored(kMuted, "Pilih + Spawn MALE atau FEMALE di atas.");
+            ImGui::TextColored(kMuted, "Pilih + MALE, FEMALE, atau SPESIAL di atas.");
         } else {
             const float rowW = ImGui::GetContentRegionAvail().x;
             const float btn3W = (rowW - sp * 2.0f) / 3.0f;
             const float btnH = 30.0f * s;
             for (const PlacedActor& a : state.actors) {
                 ImGui::PushID(static_cast<int>(a.id));
-                const char* gTag = (a.gender == ActorGender::Female) ? "F" : "M";
-                const ImVec4 gCol = (a.gender == ActorGender::Female)
-                    ? ImVec4(0.95f, 0.55f, 0.80f, 1.0f)
-                    : ImVec4(0.55f, 0.78f, 1.00f, 1.0f);
+                const char* gTag = (a.gender == ActorGender::Special) ? "S"
+                                 : (a.gender == ActorGender::Female) ? "F" : "M";
+                const ImVec4 gCol = (a.gender == ActorGender::Special)
+                    ? ImVec4(0.98f, 0.78f, 0.28f, 1.0f)
+                    : (a.gender == ActorGender::Female)
+                        ? ImVec4(0.95f, 0.55f, 0.80f, 1.0f)
+                        : ImVec4(0.55f, 0.78f, 1.00f, 1.0f);
                 ImGui::TextColored(gCol, "[%s]", gTag);
                 ImGui::SameLine();
-                ImGui::TextColored(kText, "%s (ID:%d)", a.name.c_str(), a.modelId);
+                if (!a.specialName.empty()) {
+                    ImGui::TextColored(kText, "%s (%s)", a.name.c_str(), a.specialName.c_str());
+                } else {
+                    ImGui::TextColored(kText, "%s (ID:%d)", a.name.c_str(), a.modelId);
+                }
                 ImGui::TextColored(kMuted, "Pos: %.1f, %.1f, %.1f | RotZ: %.0f°",
                                    a.pos.x, a.pos.y, a.pos.z, a.rot.z);
                 if (!a.animLabel.empty() || a.heldModelId > 0) {
@@ -1150,33 +1170,54 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
     // ========================================================
     if (state.actorView == ActorView::Preview) {
         const float tabH = 34.0f * s;
-        if (DrawSegTab("MALE##act_prev_tab_m", state.actorGender == ActorGender::Male, state.uiOpacity, tabH, halfW)) {
+        const float thirdW = (availW - sp * 2.0f) / 3.0f;
+        if (DrawSegTab("MALE##act_prev_tab_m", state.actorGender == ActorGender::Male, state.uiOpacity, tabH, thirdW)) {
             if (state.actorGender != ActorGender::Male) {
                 if (cb.onActorSelectGender) cb.onActorSelectGender(ActorGender::Male);
                 else state.actorGender = ActorGender::Male;
             }
         }
         ImGui::SameLine();
-        if (DrawSegTab("FEMALE##act_prev_tab_f", state.actorGender == ActorGender::Female, state.uiOpacity, tabH, halfW)) {
+        if (DrawSegTab("FEMALE##act_prev_tab_f", state.actorGender == ActorGender::Female, state.uiOpacity, tabH, thirdW)) {
             if (state.actorGender != ActorGender::Female) {
                 if (cb.onActorSelectGender) cb.onActorSelectGender(ActorGender::Female);
                 else state.actorGender = ActorGender::Female;
             }
         }
+        ImGui::SameLine();
+        if (DrawSegTab("SPESIAL##act_prev_tab_s", state.actorGender == ActorGender::Special, state.uiOpacity, tabH, thirdW)) {
+            if (state.actorGender != ActorGender::Special) {
+                if (cb.onActorSelectGender) cb.onActorSelectGender(ActorGender::Special);
+                else state.actorGender = ActorGender::Special;
+            }
+        }
         ImGui::Separator();
 
-        const PedCatalogEntry* list = (state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
-        const size_t totalCount = (state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
-        const size_t idx = (totalCount > 0) ? (state.actorPreviewIndex % totalCount) : 0;
-        const char* genderLabel = (state.actorGender == ActorGender::Female) ? "FEMALE" : "MALE";
-        const int32_t showId = (totalCount > 0) ? list[idx].modelId : state.actorPreviewModelId;
-        const char* showName = (totalCount > 0) ? list[idx].name : state.actorPreviewName.c_str();
-        const char* showTag = (totalCount > 0) ? list[idx].tag : state.actorPreviewTag.c_str();
+        if (state.actorGender == ActorGender::Special) {
+            const size_t totalCount = kSpecialPedCount;
+            const size_t idx = (totalCount > 0) ? (state.actorPreviewIndex % totalCount) : 0;
+            const char* showSpecial = (totalCount > 0) ? kSpecialPeds[idx].specialName : "";
+            const char* showName = (totalCount > 0) ? kSpecialPeds[idx].name : state.actorPreviewName.c_str();
+            const char* showTag = (totalCount > 0) ? kSpecialPeds[idx].tag : state.actorPreviewTag.c_str();
 
-        ImGui::TextColored(kAccent, "Preview %s", genderLabel);
-        ImGui::TextColored(kMuted, "Urutan: %zu / %zu", totalCount > 0 ? (idx + 1) : 0, totalCount);
-        ImGui::Text("Skin ID: %d  [%s]", showId, showTag);
-        ImGui::TextWrapped("Nama: %s", showName);
+            ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.28f, 1.0f), "Preview SPESIAL (slot 290-299)");
+            ImGui::TextColored(kMuted, "Urutan: %zu / %zu", totalCount > 0 ? (idx + 1) : 0, totalCount);
+            ImGui::Text("Model: %s  [%s]", showSpecial, showTag);
+            ImGui::TextWrapped("Nama: %s", showName);
+        } else {
+            const PedCatalogEntry* list = (state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
+            const size_t totalCount = (state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
+            const size_t idx = (totalCount > 0) ? (state.actorPreviewIndex % totalCount) : 0;
+            const char* genderLabel = (state.actorGender == ActorGender::Female) ? "FEMALE" : "MALE";
+            const int32_t showId = (totalCount > 0) ? list[idx].modelId : state.actorPreviewModelId;
+            const char* showName = (totalCount > 0) ? list[idx].name : state.actorPreviewName.c_str();
+            const char* showTag = (totalCount > 0) ? list[idx].tag : state.actorPreviewTag.c_str();
+
+            ImGui::TextColored(kAccent, "Preview %s", genderLabel);
+            ImGui::TextColored(kMuted, "Urutan: %zu / %zu", totalCount > 0 ? (idx + 1) : 0, totalCount);
+            ImGui::Text("Skin ID: %d  [%s]", showId, showTag);
+            ImGui::TextWrapped("Nama: %s", showName);
+        }
         ImGui::Spacing();
 
         if (ImGui::Button("< Sebelumnya##act_prev_obj", ImVec2(halfW, 42.0f * s)) && cb.onActorPreviewStep) {
@@ -1226,37 +1267,61 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         }
         ImGui::Spacing();
         const float tabH = 34.0f * s;
-        if (DrawSegTab("MALE##act_tab_m", state.actorGender == ActorGender::Male, state.uiOpacity, tabH, halfW)) {
+        const float thirdW = (availW - sp * 2.0f) / 3.0f;
+        if (DrawSegTab("MALE##act_tab_m", state.actorGender == ActorGender::Male, state.uiOpacity, tabH, thirdW)) {
             state.actorGender = ActorGender::Male;
         }
         ImGui::SameLine();
-        if (DrawSegTab("FEMALE##act_tab_f", state.actorGender == ActorGender::Female, state.uiOpacity, tabH, halfW)) {
+        if (DrawSegTab("FEMALE##act_tab_f", state.actorGender == ActorGender::Female, state.uiOpacity, tabH, thirdW)) {
             state.actorGender = ActorGender::Female;
         }
+        ImGui::SameLine();
+        if (DrawSegTab("SPESIAL##act_tab_s", state.actorGender == ActorGender::Special, state.uiOpacity, tabH, thirdW)) {
+            state.actorGender = ActorGender::Special;
+        }
         ImGui::Separator();
-
-        const PedCatalogEntry* list = (state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
-        const size_t count = (state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
 
         BeginTouchScrollChild("##actor_cat_list", ImVec2(0, 0), s);
         const float rowW = ImGui::GetContentRegionAvail().x;
         const float spawnBtnW = 86.0f * s;
-        for (size_t i = 0; i < count; ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            const PedCatalogEntry& e = list[i];
-            ImGui::BeginGroup();
-            ImGui::TextColored(kText, "%s", e.name);
-            ImGui::TextColored(kMuted, "ID: %d  [%s]", e.modelId, e.tag);
-            ImGui::EndGroup();
-            ImGui::SameLine(rowW - spawnBtnW);
-            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
-            ImGui::PushStyleColor(ImGuiCol_Text, kText);
-            if (ImGui::Button("SPAWN##act_spw", ImVec2(spawnBtnW, 36.0f * s)) && ScrollClickAllowed() && cb.onSpawnActor) {
-                cb.onSpawnActor(e.modelId, e.name, state.actorGender);
+        if (state.actorGender == ActorGender::Special) {
+            for (size_t i = 0; i < kSpecialPedCount; ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                const SpecialPedCatalogEntry& e = kSpecialPeds[i];
+                ImGui::BeginGroup();
+                ImGui::TextColored(kText, "%s", e.name);
+                ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.28f, 1.0f), "Model: %s  [%s]", e.specialName, e.tag);
+                ImGui::EndGroup();
+                ImGui::SameLine(rowW - spawnBtnW);
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.80f, 0.55f, 0.12f, 1.0f), btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kText);
+                if (ImGui::Button("SPAWN##act_spw_sp", ImVec2(spawnBtnW, 36.0f * s)) && ScrollClickAllowed() && cb.onSpawnSpecialActor) {
+                    cb.onSpawnSpecialActor(e.specialName, e.name);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::Separator();
+                ImGui::PopID();
             }
-            ImGui::PopStyleColor(2);
-            ImGui::Separator();
-            ImGui::PopID();
+        } else {
+            const PedCatalogEntry* list = (state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
+            const size_t count = (state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
+            for (size_t i = 0; i < count; ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                const PedCatalogEntry& e = list[i];
+                ImGui::BeginGroup();
+                ImGui::TextColored(kText, "%s", e.name);
+                ImGui::TextColored(kMuted, "ID: %d  [%s]", e.modelId, e.tag);
+                ImGui::EndGroup();
+                ImGui::SameLine(rowW - spawnBtnW);
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kText);
+                if (ImGui::Button("SPAWN##act_spw", ImVec2(spawnBtnW, 36.0f * s)) && ScrollClickAllowed() && cb.onSpawnActor) {
+                    cb.onSpawnActor(e.modelId, e.name, state.actorGender);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::Separator();
+                ImGui::PopID();
+            }
         }
         EndTouchScrollChild(s);
         return;
@@ -1392,7 +1457,7 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
         const float rowW = ImGui::GetContentRegionAvail().x;
         const float rowHalf = (rowW - sp) * 0.5f;
 
-        // Atur posisi dan rotasi objek pegangan yang sedang dipakai.
+        // Atur Posisi & Rotasi Objek Pegangan (muncul saat ada objek dipilih)
         if (state.draftActor.heldModelId > 0) {
             static float s_propPosStep = 0.05f;
             static float s_propRotStep = 15.0f;
@@ -1400,8 +1465,12 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
 
             ImGui::TextColored(kAccent, "Atur Objek Pegangan: %s", state.draftActor.heldName.c_str());
             ImGui::TextColored(kMuted, "Pos: %.2f, %.2f, %.2f | Rot: %.0f, %.0f, %.0f",
-                               state.draftActor.heldOffset.x, state.draftActor.heldOffset.y, state.draftActor.heldOffset.z,
-                               state.draftActor.heldRot.x, state.draftActor.heldRot.y, state.draftActor.heldRot.z);
+                               state.draftActor.heldOffset.x,
+                               state.draftActor.heldOffset.y,
+                               state.draftActor.heldOffset.z,
+                               state.draftActor.heldRot.x,
+                               state.draftActor.heldRot.y,
+                               state.draftActor.heldRot.z);
 
             static const float kPropPosSteps[5] = { 0.01f, 0.02f, 0.05f, 0.10f, 0.25f };
             static const char* kPropPosLabels[5] = { "0.01", "0.02", "0.05", "0.10", "0.25" };
@@ -1410,9 +1479,11 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
             if (ImGui::Button("X -##hp_xm", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.x -= s_propPosStep; propChanged = true; }
             ImGui::SameLine();
             if (ImGui::Button("X +##hp_xp", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.x += s_propPosStep; propChanged = true; }
+
             if (ImGui::Button("Y -##hp_ym", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.y -= s_propPosStep; propChanged = true; }
             ImGui::SameLine();
             if (ImGui::Button("Y +##hp_yp", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.y += s_propPosStep; propChanged = true; }
+
             if (ImGui::Button("Z -##hp_zm", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.z -= s_propPosStep; propChanged = true; }
             ImGui::SameLine();
             if (ImGui::Button("Z +##hp_zp", ImVec2(rowHalf, 30.0f * s))) { state.draftActor.heldOffset.z += s_propPosStep; propChanged = true; }
@@ -1424,9 +1495,11 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
             if (ImGui::Button("RX -##hp_rxm", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.x = std::fmod(state.draftActor.heldRot.x - s_propRotStep + 360.0f, 360.0f); propChanged = true; }
             ImGui::SameLine();
             if (ImGui::Button("RX +##hp_rxp", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.x = std::fmod(state.draftActor.heldRot.x + s_propRotStep, 360.0f); propChanged = true; }
+
             if (ImGui::Button("RY -##hp_rym", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.y = std::fmod(state.draftActor.heldRot.y - s_propRotStep + 360.0f, 360.0f); propChanged = true; }
             ImGui::SameLine();
             if (ImGui::Button("RY +##hp_ryp", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.y = std::fmod(state.draftActor.heldRot.y + s_propRotStep, 360.0f); propChanged = true; }
+
             if (ImGui::Button("RZ -##hp_rzm", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.z = std::fmod(state.draftActor.heldRot.z - s_propRotStep + 360.0f, 360.0f); propChanged = true; }
             ImGui::SameLine();
             if (ImGui::Button("RZ +##hp_rzp", ImVec2(rowHalf, 28.0f * s))) { state.draftActor.heldRot.z = std::fmod(state.draftActor.heldRot.z + s_propRotStep, 360.0f); propChanged = true; }
@@ -1481,9 +1554,14 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
     const float tfBtnH = 34.0f * s;
     bool changed = false;
 
-    const char* gTag = (state.draftActor.gender == ActorGender::Female) ? "FEMALE" : "MALE";
+    const char* gTag = (state.draftActor.gender == ActorGender::Special) ? "SPESIAL"
+                     : (state.draftActor.gender == ActorGender::Female) ? "FEMALE" : "MALE";
     ImGui::TextColored(kText, "Atur Aktor: %s", state.draftActor.name.c_str());
-    ImGui::TextColored(kMuted, "ID: %d  [%s]", state.draftActor.modelId, gTag);
+    if (!state.draftActor.specialName.empty()) {
+        ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.28f, 1.0f), "Model: %s  [%s]", state.draftActor.specialName.c_str(), gTag);
+    } else {
+        ImGui::TextColored(kMuted, "ID: %d  [%s]", state.draftActor.modelId, gTag);
+    }
     ImGui::Separator();
 
     // --- ANIM & PEGANG OBJEK ---

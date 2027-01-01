@@ -32,7 +32,8 @@ enum class MapView {
 
 enum class ActorGender : uint8_t {
     Male = 0,
-    Female = 1
+    Female = 1,
+    Special = 2
 };
 
 enum class ActorView : uint8_t {
@@ -181,6 +182,7 @@ struct PlacedObject {
 struct PlacedActor {
     uint64_t id = 0;
     int32_t modelId = 7;
+    std::string specialName; // Non-empty for ActorGender::Special (loaded via CStreaming::RequestSpecialChar)
     std::string name;
     ActorGender gender = ActorGender::Male;
     Vec3 pos {};
