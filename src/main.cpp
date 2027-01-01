@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.3, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.4, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -146,6 +146,7 @@ enum class MapCmdType {
     BeginEditPlaced,
     ApplyEditTransform,
     CancelEditPlaced,
+    SpawnPlaced,
     DespawnPlaced,
     DespawnMap,
     SpawnMap,
@@ -255,7 +256,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.6.3 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.6.4 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -746,6 +747,18 @@ static void ProcessMapCommandsOnGameThread() {
                 auto it = g_spawnedMapObjs.find(cmd.objId);
                 if (it != g_spawnedMapObjs.end() && it->second) {
                     ApplyEntityTransformOnGameThread(it->second, cmd.data.pos, cmd.data.rot, cmd.data.scaleVec);
+                }
+                break;
+            }
+            case MapCmdType::SpawnPlaced: {
+                auto it = g_spawnedMapObjs.find(cmd.objId);
+                if (it != g_spawnedMapObjs.end() && it->second) {
+                    DespawnEntityOnGameThread(it->second);
+                    g_spawnedMapObjs.erase(it);
+                }
+                void* ent = SpawnObjectOnGameThread(cmd.data, status);
+                if (ent) {
+                    g_spawnedMapObjs[cmd.objId] = ent;
                 }
                 break;
             }
@@ -1827,6 +1840,67 @@ static void SetupCallbacks() {
         }
     };
 
+    g_callbacks.onDuplicatePlacedObject = [findActiveMapMut](uint64_t objId) {
+        MapProject* active = findActiveMapMut();
+        if (!active) {
+            g_state.mapStatus = "Tidak ada map aktif.";
+            return;
+        }
+        for (const PlacedObject& o : active->objects) {
+            if (o.id == objId) {
+                PlacedObject copy = o;
+                copy.id = g_state.nextPlacedObjId++;
+                active->objects.push_back(copy);
+                EnqueueMapCmd({ MapCmdType::SpawnPlaced, copy.id, active->id, copy });
+                SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
+                SaveMapFileAtomic(g_state.dataRoot, *active, g_state.rules, nullptr);
+                g_state.editingExistingObj = true;
+                g_state.hasPreviewAnchor = false;
+                g_state.draftObj = copy;
+                g_state.originalEditObj = copy;
+                g_state.mapView = MapView::Transform;
+                g_state.mapStatus = "Objek disalin (#" + std::to_string(copy.modelId) + "). Geser untuk atur posisi salinan.";
+                return;
+            }
+        }
+    };
+
+    g_callbacks.onDuplicateCurrentObject = [findActiveMapMut]() {
+        MapProject* active = findActiveMapMut();
+        if (!active) {
+            g_state.mapStatus = "Tidak ada map aktif.";
+            return;
+        }
+        if (g_state.editingExistingObj) {
+            for (PlacedObject& o : active->objects) {
+                if (o.id == g_state.draftObj.id) {
+                    o = g_state.draftObj;
+                    break;
+                }
+            }
+            EnqueueMapCmd({ MapCmdType::ApplyEditTransform, g_state.draftObj.id, active->id, g_state.draftObj });
+        } else {
+            PlacedObject orig = g_state.draftObj;
+            orig.id = g_state.nextPlacedObjId++;
+            active->objects.push_back(orig);
+            EnqueueMapCmd({ MapCmdType::CommitPreviewToId, orig.id, active->id, orig });
+        }
+
+        PlacedObject copy = g_state.draftObj;
+        copy.id = g_state.nextPlacedObjId++;
+        active->objects.push_back(copy);
+        EnqueueMapCmd({ MapCmdType::SpawnPlaced, copy.id, active->id, copy });
+        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
+        SaveMapFileAtomic(g_state.dataRoot, *active, g_state.rules, nullptr);
+
+        g_state.editingExistingObj = true;
+        g_state.hasPreviewAnchor = false;
+        g_state.draftObj = copy;
+        g_state.originalEditObj = copy;
+        g_state.mapView = MapView::Transform;
+        g_state.mapStatus = "Objek disalin (#" + std::to_string(copy.modelId) + "). Geser untuk atur posisi salinan.";
+    };
+
     g_callbacks.onDeletePlacedObject = [findActiveMapMut](uint64_t objId) {
         MapProject* active = findActiveMapMut();
         if (!active) return;
@@ -2128,7 +2202,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.6.3 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.6.4 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
