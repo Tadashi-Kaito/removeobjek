@@ -23,7 +23,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.9, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.6.0, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -227,7 +227,7 @@ static void InitDataDirectories() {
         localtime_r(&now, &tmBuf);
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-        std::fprintf(f, "[%s] === DamzMapEditor v0.5.9 session start (log reset) ===\n", ts);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.6.0 session start (log reset) ===\n", ts);
         std::fclose(f);
     }
 }
@@ -1295,6 +1295,94 @@ static void SetupCallbacks() {
         EnqueueMapCmd({ MapCmdType::SpawnPreview, 0, g_state.activeMapId, g_state.draftObj });
     };
 
+    g_callbacks.onSearchModelId = [kSpawnAheadDist](int32_t modelId) {
+        if (modelId <= 0 || modelId >= 26000) {
+            g_state.mapStatus = "Masukkan ID model valid (1 - 25999).";
+            return;
+        }
+        auto ensureAnchor = [kSpawnAheadDist]() {
+            if (!g_state.hasPreviewAnchor) {
+                g_state.previewAnchorPos = {
+                    g_playerX.load(std::memory_order_relaxed),
+                    g_playerY.load(std::memory_order_relaxed) + kSpawnAheadDist,
+                    g_playerZ.load(std::memory_order_relaxed)
+                };
+                g_state.hasPreviewAnchor = true;
+            }
+        };
+
+        auto spawnFound = [&](const std::string& name, const std::string& cat, size_t idx) {
+            ensureAnchor();
+            g_state.previewIndex = idx;
+            PlacedObject po;
+            po.id = 0;
+            po.modelId = modelId;
+            po.name = name;
+            po.category = cat;
+            po.pos = g_state.previewAnchorPos;
+            po.rot = { 0.0f, 0.0f, 0.0f };
+            po.scale = 1.0f;
+            g_state.draftObj = po;
+            g_state.editingExistingObj = false;
+            g_state.mapView = MapView::Preview;
+            g_state.mapStatus = "Ketemu ID " + std::to_string(modelId) + ": " + name;
+            EnqueueMapCmd({ MapCmdType::SpawnPreview, 0, g_state.activeMapId, g_state.draftObj });
+        };
+
+        // 1. Search current filtered GTA SA list
+        if (g_state.catalogMode == CatalogMode::GtaSa) {
+            const auto& flt = !g_state.filteredGtaIds.empty() ? g_state.filteredGtaIds : g_state.gtaObjectIds;
+            for (size_t i = 0; i < flt.size(); ++i) {
+                if (flt[i] == modelId) {
+                    spawnFound(std::string(GetSubCategoryLabel(ClassifyGtaObjectId(modelId))) + " #" + std::to_string(modelId), "GTA", i);
+                    return;
+                }
+            }
+        } else {
+            // 2. Search current filtered SA-MP list
+            const auto& sampCat = GetSampCatalog();
+            const auto& flt = !g_state.filteredSampIndices.empty() ? g_state.filteredSampIndices : g_state.sampRegisteredIndices;
+            for (size_t i = 0; i < flt.size(); ++i) {
+                if (static_cast<int32_t>(sampCat[flt[i]].modelId) == modelId) {
+                    spawnFound(sampCat[flt[i]].name, "SAMP", i);
+                    return;
+                }
+            }
+        }
+
+        // 3. Fallback: search full GTA SA registered list
+        for (size_t i = 0; i < g_state.gtaObjectIds.size(); ++i) {
+            if (g_state.gtaObjectIds[i] == modelId) {
+                g_state.catalogMode = CatalogMode::GtaSa;
+                g_state.subCategory = ObjectSubCategory::All;
+                g_state.filteredGtaIds = g_state.gtaObjectIds;
+                spawnFound(std::string(GetSubCategoryLabel(ClassifyGtaObjectId(modelId))) + " #" + std::to_string(modelId), "GTA", i);
+                return;
+            }
+        }
+
+        // 4. Fallback: search full SA-MP catalog
+        const auto& sampCat = GetSampCatalog();
+        for (size_t i = 0; i < sampCat.size(); ++i) {
+            if (static_cast<int32_t>(sampCat[i].modelId) == modelId) {
+                g_state.catalogMode = CatalogMode::Samp;
+                g_state.subCategory = ObjectSubCategory::All;
+                g_state.filteredSampIndices.clear();
+                for (size_t j = 0; j < sampCat.size(); ++j) g_state.filteredSampIndices.push_back(j);
+                spawnFound(sampCat[i].name, "SAMP", i);
+                return;
+            }
+        }
+
+        // 5. Fallback: direct game modelInfo slot check
+        if (IsModelLoadedInGameInfo(modelId)) {
+            spawnFound("Model #" + std::to_string(modelId), "GTA", 0);
+            return;
+        }
+
+        g_state.mapStatus = "Model ID " + std::to_string(modelId) + " tidak ditemukan di game.";
+    };
+
     g_callbacks.onPreviewStep = [makePreviewObj](int delta) {
         size_t count = 0;
         if (g_state.catalogMode == CatalogMode::GtaSa) {
@@ -1706,7 +1794,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.9 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.6.0 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);

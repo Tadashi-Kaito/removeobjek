@@ -124,6 +124,114 @@ static void DrawNumpad(RemoveState& state, float s) {
     ImGui::PopID();
 }
 
+static void SyncSearchModelIdFromBuf(RemoveState& state) {
+    if (state.searchModelIdBuf[0] == '\0') {
+        state.searchModelId = 0;
+        return;
+    }
+    char* endPtr = nullptr;
+    const long val = std::strtol(state.searchModelIdBuf, &endPtr, 10);
+    if (endPtr == state.searchModelIdBuf || val < 0 || val >= 26000) {
+        state.searchModelId = 0;
+    } else {
+        state.searchModelId = static_cast<int32_t>(val);
+    }
+}
+
+static void AppendSearchDigit(RemoveState& state, char digit) {
+    if (digit < '0' || digit > '9') return;
+    const size_t len = std::strlen(state.searchModelIdBuf);
+    if (len == 1 && state.searchModelIdBuf[0] == '0') {
+        state.searchModelIdBuf[0] = digit;
+        state.searchModelIdBuf[1] = '\0';
+    } else if (len < 5) {
+        state.searchModelIdBuf[len] = digit;
+        state.searchModelIdBuf[len + 1] = '\0';
+    }
+    SyncSearchModelIdFromBuf(state);
+}
+
+static void BackspaceSearchDigit(RemoveState& state) {
+    const size_t len = std::strlen(state.searchModelIdBuf);
+    if (len > 0) {
+        state.searchModelIdBuf[len - 1] = '\0';
+    }
+    SyncSearchModelIdFromBuf(state);
+}
+
+static void DrawMapModelSearch(RemoveState& state, const RemoveUiCallbacks& cb, float s, float btnAlpha) {
+    ImGui::PushID("DamzMapSearch");
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float kbBtnW = 52.0f * s;
+    const float goBtnW = 60.0f * s;
+    const float boxW = std::max(70.0f, availW - kbBtnW - goBtnW - spacing * 2.0f);
+
+    const char* disp = (state.searchModelIdBuf[0] != '\0') ? state.searchModelIdBuf : "Cari ID...";
+    char boxLbl[32];
+    std::snprintf(boxLbl, sizeof(boxLbl), "%s##search_id_box", disp);
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.11f, 0.12f, 0.16f, 1.0f), 0.92f));
+    if (ImGui::Button(boxLbl, ImVec2(boxW, 34.0f * s))) {
+        state.showSearchNumpad = !state.showSearchNumpad;
+    }
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    if (ImGui::Button(state.showSearchNumpad ? "X##sr_np_t" : "0-9##sr_np_t", ImVec2(kbBtnW, 34.0f * s))) {
+        state.showSearchNumpad = !state.showSearchNumpad;
+    }
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    if (ImGui::Button("Cari##sr_go", ImVec2(goBtnW, 34.0f * s))) {
+        SyncSearchModelIdFromBuf(state);
+        if (cb.onSearchModelId) cb.onSearchModelId(state.searchModelId);
+        state.showSearchNumpad = false;
+    }
+    ImGui::PopStyleColor(2);
+
+    if (state.showSearchNumpad) {
+        const float keyW = (availW - spacing * 2.0f) / 3.0f;
+        const float keyH = 34.0f * s;
+        static const char* kRows[3][3] = {
+            { "7", "8", "9" },
+            { "4", "5", "6" },
+            { "1", "2", "3" }
+        };
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                if (c > 0) ImGui::SameLine();
+                char keyId[16];
+                std::snprintf(keyId, sizeof(keyId), "%s##srnp_%s", kRows[r][c], kRows[r][c]);
+                if (ImGui::Button(keyId, ImVec2(keyW, keyH))) {
+                    AppendSearchDigit(state, kRows[r][c][0]);
+                }
+            }
+        }
+        if (ImGui::Button("C##srnp_clr", ImVec2(keyW, keyH))) {
+            state.searchModelIdBuf[0] = '\0';
+            state.searchModelId = 0;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("0##srnp_0", ImVec2(keyW, keyH))) {
+            AppendSearchDigit(state, '0');
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("<##srnp_bs", ImVec2(keyW, keyH))) {
+            BackspaceSearchDigit(state);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("CARI & PREVIEW##srnp_go", ImVec2(-1.0f, 34.0f * s))) {
+            SyncSearchModelIdFromBuf(state);
+            if (cb.onSearchModelId) cb.onSearchModelId(state.searchModelId);
+            state.showSearchNumpad = false;
+        }
+        ImGui::PopStyleColor(2);
+    }
+
+    ImGui::PopID();
+}
+
 static bool DrawAxisControl(const char* id, const char* label, float* value, float minV, float maxV,
                             float step, const char* fmt, float s) {
     bool changed = false;
@@ -423,6 +531,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
     if (state.mapView == MapView::SubCategories) {
         const bool isGta = (state.catalogMode == CatalogMode::GtaSa);
         ImGui::Text(isGta ? "Kategori Objek GTA SA" : "Kategori Objek SAMP");
+        DrawMapModelSearch(state, cb, s, btnAlpha);
         ImGui::Separator();
 
         ImGui::BeginChild("##subcat_scroll", ImVec2(0, -68.0f * s), false);
@@ -478,6 +587,7 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         const size_t idx = (totalCount > 0) ? (state.previewIndex % totalCount) : 0;
 
         ImGui::Text("%s - %s", isGta ? "GTA SA" : "SAMP", GetSubCategoryLabel(state.subCategory));
+        DrawMapModelSearch(state, cb, s, btnAlpha);
         ImGui::Separator();
         ImGui::TextColored(kMuted, "Urutan: %zu / %zu", totalCount > 0 ? (idx + 1) : 0, totalCount);
         ImGui::Text("Model ID: %d", showId);
@@ -836,27 +946,21 @@ void DrawRemoveObjectUi(RemoveState& state,
             const bool hovered = ImGui::IsItemHovered();
             const bool active = ImGui::IsItemActive();
 
-            const float bgAlpha = std::clamp(state.uiOpacity + (active ? 0.25f : (hovered ? 0.16f : 0.05f)), 0.48f, 0.96f);
-            const ImVec4 tabCol = WithAlpha(ImVec4(0.68f, 0.18f, 0.22f, 1.0f), bgAlpha);
-            const ImVec4 borderCol = WithAlpha(ImVec4(0.95f, 0.95f, 0.98f, 1.0f), bgAlpha * 0.45f);
+            // Fully transparent background: render ONLY the crisp arrow chevron (<)
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            const float rad = 10.0f * s;
-#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 18200
-            const ImDrawFlags roundLeft = ImDrawFlags_RoundCornersLeft;
-#else
-            const int roundLeft = 0;
-#endif
-            dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(tabCol), rad, roundLeft);
-            dl->AddRect(p0, p1, ImGui::ColorConvertFloat4ToU32(borderCol), rad, roundLeft, 1.2f);
-
-            // Crisp left-pointing chevron arrow (<)
-            const float cx = p0.x + chipW * 0.52f;
+            const float cx = p0.x + chipW * 0.62f;
             const float cy = p0.y + chipH * 0.50f;
-            const float aw = 6.0f * s;
-            const float ah = 9.0f * s;
-            const ImU32 arrowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.95f));
-            dl->AddLine(ImVec2(cx + aw * 0.5f, cy - ah), ImVec2(cx - aw * 0.5f, cy), arrowCol, 2.6f * s);
-            dl->AddLine(ImVec2(cx - aw * 0.5f, cy), ImVec2(cx + aw * 0.5f, cy + ah), arrowCol, 2.6f * s);
+            const float aw = 7.0f * s;
+            const float ah = 11.0f * s;
+            const float arrowAlpha = active ? 1.0f : (hovered ? 0.98f : 0.88f);
+            const ImU32 shadowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(0.0f, 0.0f, 0.0f, 1.0f), arrowAlpha * 0.55f));
+            const ImU32 arrowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), arrowAlpha));
+            // Subtle shadow stroke so the white arrow stays readable over bright skies/ground
+            dl->AddLine(ImVec2(cx + aw * 0.5f + 1.0f, cy - ah + 1.0f), ImVec2(cx - aw * 0.5f + 1.0f, cy + 1.0f), shadowCol, 3.6f * s);
+            dl->AddLine(ImVec2(cx - aw * 0.5f + 1.0f, cy + 1.0f), ImVec2(cx + aw * 0.5f + 1.0f, cy + ah + 1.0f), shadowCol, 3.6f * s);
+            // Main crisp chevron
+            dl->AddLine(ImVec2(cx + aw * 0.5f, cy - ah), ImVec2(cx - aw * 0.5f, cy), arrowCol, 2.8f * s);
+            dl->AddLine(ImVec2(cx - aw * 0.5f, cy), ImVec2(cx + aw * 0.5f, cy + ah), arrowCol, 2.8f * s);
 
             if (pressed) {
                 state.uiMode = UiMode::Panel;

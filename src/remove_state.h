@@ -139,7 +139,7 @@ struct RemoveState {
     float uiOpacity = 0.72f;   // 0.25 - 1.00
     bool usingTtfFont = false;
 
-    // Mapping state (v0.5.9: fixed preview anchor, wider spawn distance, edge arrow chip)
+    // Mapping state (v0.6.0: model ID search + 0-9 numpad, transparent arrow-only chip)
     MapView mapView = MapView::Home;
     char newMapNameBuf[40] = {};
     std::vector<MapProject> maps;
@@ -159,6 +159,9 @@ struct RemoveState {
     bool editingExistingObj = false;
     bool hasPreviewAnchor = false;
     Vec3 previewAnchorPos {};
+    char searchModelIdBuf[12] = {};
+    int32_t searchModelId = 0;
+    bool showSearchNumpad = false;
     PlacedObject draftObj {};
     PlacedObject originalEditObj {};
     std::string mapStatus = "Siap membuat map.";

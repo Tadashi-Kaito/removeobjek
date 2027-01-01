@@ -25,6 +25,7 @@ struct RemoveUiCallbacks {
     std::function<void()> onSelectCategoryGta;
     std::function<void()> onSelectCategorySamp;
     std::function<void(ObjectSubCategory cat)> onSelectSubCategory;
+    std::function<void(int32_t modelId)> onSearchModelId;
     std::function<void(int delta)> onPreviewStep;
     std::function<void()> onPreviewCancel;
     std::function<void()> onPreviewPick;
