@@ -147,6 +147,7 @@ static AddPedModelFn        g_addPedModel = nullptr;
 static SetModelColModelFn   g_setModelColModel = nullptr;
 static RequestSpecialModelFn g_requestSpecialModel = nullptr;
 static void*                g_tempPedColModel = nullptr;
+static bool                 g_specialPedModelInitialized[2] = { false, false };
 static bool                 g_specialPedRequestIssued[2] = { false, false };
 static ObjectCreate1Fn      g_objectCreate1 = nullptr;
 static ObjectCreate2Fn      g_objectCreate2 = nullptr;
@@ -1171,7 +1172,7 @@ static bool EnsureSpecialMissionPedModel(int32_t modelId, std::string& outStatus
     }
 
     void* modelInfo = g_modelInfoPtrs[modelId];
-    if (!modelInfo) {
+    if (!g_specialPedModelInitialized[slot]) {
         if (!g_addPedModel || !g_setModelColModel || !g_tempPedColModel) {
             outStatus = "Simbol inisialisasi model khusus " + std::string(modelName) + " belum tersedia.";
             WriteLog("SpecialPed blocked: missing setup symbols id=%d add=%p setCol=%p pedCol=%p.",
@@ -1180,25 +1181,33 @@ static bool EnsureSpecialMissionPedModel(int32_t modelId, std::string& outStatus
             return false;
         }
 
+        // Special mission slots must receive a fresh CPedModelInfo even when another
+        // component has already left a non-null model-info pointer in the slot.
+        // This mirrors the game's special-character setup used by SA compatibility layers.
+        void* previousModelInfo = modelInfo;
         modelInfo = g_addPedModel(modelId);
         if (!modelInfo || reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) {
             outStatus = "Gagal membuat data model khusus " + std::string(modelName) + ".";
-            WriteLog("SpecialPed registration failed: AddPedModel returned %p for id=%d.",
-                     modelInfo, modelId);
+            WriteLog("SpecialPed registration failed: AddPedModel returned %p for id=%d previous=%p.",
+                     modelInfo, modelId, previousModelInfo);
             return false;
         }
 
-        // AddPedModel registers a CPedModelInfo in CModelInfo::ms_modelInfoPtrs.
-        // Attach the game's shared pedestrian collision model, as the peds.ide loader does.
         if (g_modelInfoPtrs[modelId] != modelInfo) {
             outStatus = "Registrasi data model khusus " + std::string(modelName) + " tidak cocok.";
-            WriteLog("SpecialPed registration mismatch: id=%d returned=%p table=%p.",
-                     modelId, modelInfo, g_modelInfoPtrs[modelId]);
+            WriteLog("SpecialPed registration mismatch: id=%d returned=%p table=%p previous=%p.",
+                     modelId, modelInfo, g_modelInfoPtrs[modelId], previousModelInfo);
             return false;
         }
+
+        // AddPedModel initializes a fresh CPedModelInfo. Attach the shared pedestrian
+        // collision model required by the game before asking the streamer for its DFF/TXD.
         g_setModelColModel(modelInfo, g_tempPedColModel, false);
-        WriteLog("SpecialPed model-info registered: id=%d name=%s info=%p col=%p.",
-                 modelId, modelName, modelInfo, g_tempPedColModel);
+        g_specialPedModelInitialized[slot] = true;
+        WriteLog("SpecialPed model-info initialized: id=%d name=%s previous=%p info=%p col=%p.",
+                 modelId, modelName, previousModelInfo, modelInfo, g_tempPedColModel);
+    } else {
+        modelInfo = g_modelInfoPtrs[modelId];
     }
 
     if (reinterpret_cast<uintptr_t>(modelInfo) < 0x10000) {
