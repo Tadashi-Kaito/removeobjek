@@ -18,7 +18,7 @@ struct RemoveUiCallbacks {
     std::function<void()> onReloadJson;
     std::function<void()> onClearAll;
 
-    // Mapping / object spawning callbacks (v0.6.1: save/unload active map + transform fix)
+    // Mapping / object spawning callbacks (v0.6.4: duplicate object + move speed 0.01-20.0)
     std::function<void()> onCreateMap;
     std::function<void(uint64_t mapId)> onOpenMap;
     std::function<void(uint64_t mapId)> onDeleteMap;
@@ -36,6 +36,8 @@ struct RemoveUiCallbacks {
     std::function<void()> onTransformSave;
     std::function<void()> onTransformCancel;
     std::function<void(uint64_t objId)> onEditPlacedObject;
+    std::function<void(uint64_t objId)> onDuplicatePlacedObject;
+    std::function<void()> onDuplicateCurrentObject;
     std::function<void(uint64_t objId)> onDeletePlacedObject;
 };
 
