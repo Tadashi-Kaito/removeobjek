@@ -1,5 +1,6 @@
 #include "remove_ui.h"
 #include "samp_catalog.h"
+#include "actor_catalog.h"
 
 #if DAMZ_HAS_IMGUI
 #include "imgui.h"
@@ -34,6 +35,7 @@ struct TouchScrollState {
     int blockClickFrames = 0;
     int lastTab = -1;
     int lastMapView = -1;
+    int lastActorView = -1;
 };
 
 static TouchScrollState g_tscroll;
@@ -402,7 +404,6 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float keyH = 34.0f * s;
 
-    // Row 1: 1-9, 0 (10 keys)
     const char* row1 = "1234567890";
     const float w10 = std::max(20.0f, (availW - spacing * 9.0f) / 10.0f);
     for (int i = 0; i < 10; ++i) {
@@ -414,7 +415,6 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
-    // Row 2: QWERTYUIOP (10 keys)
     const char* row2 = "QWERTYUIOP";
     for (int i = 0; i < 10; ++i) {
         if (i > 0) ImGui::SameLine();
@@ -425,7 +425,6 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
-    // Row 3: ASDFGHJKL (9 keys)
     const char* row3 = "ASDFGHJKL";
     const float w9 = std::max(22.0f, (availW - spacing * 8.0f) / 9.0f);
     for (int i = 0; i < 9; ++i) {
@@ -437,7 +436,6 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
-    // Row 4: ZXCVBNM (7 keys)
     const char* row4 = "ZXCVBNM";
     const float w7 = std::max(26.0f, (availW - spacing * 6.0f) / 7.0f);
     for (int i = 0; i < 7; ++i) {
@@ -449,7 +447,6 @@ static void DrawMapNameKeyboard(RemoveState& state, float s) {
         }
     }
 
-    // Row 5: SPASI | HAPUS | CLEAR
     const float spaceW = availW * 0.48f;
     const float actW = std::max(40.0f, (availW - spaceW - spacing * 2.0f) * 0.5f);
     if (ImGui::Button("SPASI##kb_sp", ImVec2(spaceW, keyH))) {
@@ -785,7 +782,6 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         const float prevRotStep = state.rotStep;
         bool changed = false;
 
-        // --- POSISI & KECEPATAN GERAK (0.01 - 20.0, tombol saja tanpa slider) ---
         ImGui::TextColored(kText, "Posisi  (X:%.2f  Y:%.2f  Z:%.2f)",
                            state.draftObj.pos.x, state.draftObj.pos.y, state.draftObj.pos.z);
         state.moveStep = std::clamp(state.moveStep, 0.01f, 20.0f);
@@ -873,7 +869,6 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         }
         ImGui::PopStyleColor(2);
 
-        // --- UKURAN / PANJANG / LEBAR / TINGGI (tombol saja) ---
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(kText, "Ukuran  (L:%.2f  P:%.2f  T:%.2f)",
@@ -940,7 +935,6 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             changed = true;
         }
 
-        // --- ROTASI (tombol saja, tanpa slider) ---
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(kText, "Rotasi  (X:%.0f  Y:%.0f  Z:%.0f)",
@@ -1011,7 +1005,467 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
     }
 }
 
-// Draws Model ID labels ONLY directly on each projected 3D object/building
+static void DrawActorPropNumpad(RemoveState& state, float s) {
+    const float sp = ImGui::GetStyle().ItemSpacing.x;
+    const float btnW = (ImGui::GetContentRegionAvail().x - sp * 2.0f) / 3.0f;
+    const float btnH = 34.0f * s;
+    const char* digits[9] = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+    for (int i = 0; i < 9; ++i) {
+        if (i % 3 != 0) ImGui::SameLine();
+        char label[20];
+        std::snprintf(label, sizeof(label), "%s##apn_%d", digits[i], i + 1);
+        if (ImGui::Button(label, ImVec2(btnW, btnH))) {
+            const size_t len = std::strlen(state.actorPropIdBuf);
+            if (len < 7) {
+                state.actorPropIdBuf[len] = digits[i][0];
+                state.actorPropIdBuf[len + 1] = '\0';
+            }
+        }
+    }
+    if (ImGui::Button("CLR##apn_clr", ImVec2(btnW, btnH))) {
+        state.actorPropIdBuf[0] = '\0';
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("0##apn_0", ImVec2(btnW, btnH))) {
+        const size_t len = std::strlen(state.actorPropIdBuf);
+        if (len < 7) {
+            state.actorPropIdBuf[len] = '0';
+            state.actorPropIdBuf[len + 1] = '\0';
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("DEL##apn_del", ImVec2(btnW, btnH))) {
+        const size_t len = std::strlen(state.actorPropIdBuf);
+        if (len > 0) state.actorPropIdBuf[len - 1] = '\0';
+    }
+}
+
+static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float s) {
+    const float btnAlpha = std::clamp(state.uiOpacity + 0.14f, 0.35f, 1.0f);
+    const float sp = ImGui::GetStyle().ItemSpacing.x;
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float halfW = (availW - sp) * 0.5f;
+
+    ImGui::TextColored(kMuted, "%s", state.actorStatus.c_str());
+    if (!state.hasPedCreate) {
+        ImGui::TextColored(kDanger, "Simbol spawn aktor belum aktif (cek log).");
+    }
+    ImGui::Separator();
+
+    if (state.actorView == ActorView::Home) {
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("+ Spawn MALE##act_go_male", ImVec2(halfW, 38.0f * s)) && ScrollClickAllowed()) {
+            state.actorGender = ActorGender::Male;
+            state.actorView = ActorView::Catalog;
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.75f, 0.25f, 0.55f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("+ Spawn FEMALE##act_go_female", ImVec2(halfW, 38.0f * s)) && ScrollClickAllowed()) {
+            state.actorGender = ActorGender::Female;
+            state.actorView = ActorView::Catalog;
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::TextColored(kText, "List Aktor Ter-spawn (%zu)", state.actors.size());
+        ImGui::Separator();
+
+        BeginTouchScrollChild("##actor_home_list", ImVec2(0, 0), s);
+        if (state.actors.empty()) {
+            ImGui::TextColored(kMuted, "Belum ada aktor di-spawn.");
+            ImGui::TextColored(kMuted, "Pilih + Spawn MALE atau FEMALE di atas.");
+        } else {
+            const float rowW = ImGui::GetContentRegionAvail().x;
+            const float btn3W = (rowW - sp * 2.0f) / 3.0f;
+            const float btnH = 30.0f * s;
+            for (const PlacedActor& a : state.actors) {
+                ImGui::PushID(static_cast<int>(a.id));
+                const char* gTag = (a.gender == ActorGender::Female) ? "F" : "M";
+                const ImVec4 gCol = (a.gender == ActorGender::Female)
+                    ? ImVec4(0.95f, 0.55f, 0.80f, 1.0f)
+                    : ImVec4(0.55f, 0.78f, 1.00f, 1.0f);
+                ImGui::TextColored(gCol, "[%s]", gTag);
+                ImGui::SameLine();
+                ImGui::TextColored(kText, "%s (ID:%d)", a.name.c_str(), a.modelId);
+                ImGui::TextColored(kMuted, "Pos: %.1f, %.1f, %.1f | RotZ: %.0f°",
+                                   a.pos.x, a.pos.y, a.pos.z, a.rot.z);
+                if (!a.animLabel.empty() || a.heldModelId > 0) {
+                    const char* aLbl = a.animLabel.empty() ? "-" : a.animLabel.c_str();
+                    const char* hLbl = a.heldModelId > 0 ? (a.heldName.empty() ? "Objek" : a.heldName.c_str()) : "-";
+                    ImGui::TextColored(kSuccess, "Anim: %s | Pegang: %s", aLbl, hLbl);
+                }
+
+                if (ImGui::Button("Atur##act_edit", ImVec2(btn3W, btnH)) && ScrollClickAllowed() && cb.onEditActor) {
+                    cb.onEditActor(a.id);
+                }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kText);
+                if (ImGui::Button("Salin##act_dup", ImVec2(btn3W, btnH)) && ScrollClickAllowed() && cb.onDuplicateActor) {
+                    cb.onDuplicateActor(a.id);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kDanger, btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kText);
+                if (ImGui::Button("Hapus##act_del", ImVec2(btn3W, btnH)) && ScrollClickAllowed() && cb.onDeleteActor) {
+                    cb.onDeleteActor(a.id);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::Separator();
+                ImGui::PopID();
+            }
+        }
+        EndTouchScrollChild(s);
+        return;
+    }
+
+    if (state.actorView == ActorView::Catalog) {
+        if (ImGui::Button("< Kembali##act_cat_back", ImVec2(availW, 32.0f * s)) && ScrollClickAllowed()) {
+            state.actorView = ActorView::Home;
+            return;
+        }
+        ImGui::Spacing();
+        const float tabH = 34.0f * s;
+        if (DrawSegTab("MALE##act_tab_m", state.actorGender == ActorGender::Male, state.uiOpacity, tabH, halfW)) {
+            state.actorGender = ActorGender::Male;
+        }
+        ImGui::SameLine();
+        if (DrawSegTab("FEMALE##act_tab_f", state.actorGender == ActorGender::Female, state.uiOpacity, tabH, halfW)) {
+            state.actorGender = ActorGender::Female;
+        }
+        ImGui::Separator();
+
+        const PedCatalogEntry* list = (state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
+        const size_t count = (state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
+
+        BeginTouchScrollChild("##actor_cat_list", ImVec2(0, 0), s);
+        const float rowW = ImGui::GetContentRegionAvail().x;
+        const float spawnBtnW = 86.0f * s;
+        for (size_t i = 0; i < count; ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            const PedCatalogEntry& e = list[i];
+            ImGui::BeginGroup();
+            ImGui::TextColored(kText, "%s", e.name);
+            ImGui::TextColored(kMuted, "ID: %d  [%s]", e.modelId, e.tag);
+            ImGui::EndGroup();
+            ImGui::SameLine(rowW - spawnBtnW);
+            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+            ImGui::PushStyleColor(ImGuiCol_Text, kText);
+            if (ImGui::Button("SPAWN##act_spw", ImVec2(spawnBtnW, 36.0f * s)) && ScrollClickAllowed() && cb.onSpawnActor) {
+                cb.onSpawnActor(e.modelId, e.name, state.actorGender);
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+        EndTouchScrollChild(s);
+        return;
+    }
+
+    if (state.actorView == ActorView::Anims) {
+        if (ImGui::Button("< Kembali ke Posisi##act_anim_back", ImVec2(halfW, 32.0f * s)) && ScrollClickAllowed()) {
+            state.actorView = ActorView::Transform;
+            return;
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kDanger, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Stop Anim##act_anim_stop", ImVec2(halfW, 32.0f * s)) && ScrollClickAllowed() && cb.onActorClearAnim) {
+            cb.onActorClearAnim();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::TextColored(kSuccess, "Aktif: %s",
+                           state.draftActor.animLabel.empty() ? "(Tidak ada)" : state.draftActor.animLabel.c_str());
+
+        const int perRow = 3;
+        const float catW = (availW - sp * (perRow - 1)) / perRow;
+        for (int c = 0; c < kAnimCategoryCount; ++c) {
+            if (c % perRow != 0) ImGui::SameLine();
+            char cid[48];
+            std::snprintf(cid, sizeof(cid), "%s##acat_%d", kAnimCategories[c], c);
+            if (DrawSegTab(cid, state.actorAnimCategoryIdx == c, state.uiOpacity, 28.0f * s, catW)) {
+                state.actorAnimCategoryIdx = c;
+            }
+        }
+        ImGui::Separator();
+
+        const char* filterCat = (state.actorAnimCategoryIdx > 0 && state.actorAnimCategoryIdx < kAnimCategoryCount)
+            ? kAnimCategories[state.actorAnimCategoryIdx]
+            : nullptr;
+
+        BeginTouchScrollChild("##actor_anim_list", ImVec2(0, 0), s);
+        const float rowW = ImGui::GetContentRegionAvail().x;
+        for (size_t i = 0; i < kActorAnimCount; ++i) {
+            const AnimCatalogEntry& a = kActorAnims[i];
+            if (filterCat && std::strcmp(a.category, filterCat) != 0) continue;
+            ImGui::PushID(static_cast<int>(i));
+            const bool active = (state.draftActor.animBlock == a.block && state.draftActor.animName == a.name);
+            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(active ? kSuccess : ImVec4(0.18f, 0.21f, 0.29f, 1.0f), btnAlpha));
+            ImGui::PushStyleColor(ImGuiCol_Text, active ? ImVec4(0.05f, 0.08f, 0.12f, 1.0f) : kText);
+            char lbl[96];
+            std::snprintf(lbl, sizeof(lbl), "%s  (%s)##anim_pick", a.label, a.block);
+            if (ImGui::Button(lbl, ImVec2(rowW, 34.0f * s)) && ScrollClickAllowed() && cb.onActorApplyAnim) {
+                cb.onActorApplyAnim(a.block, a.name, a.label, a.loop);
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::PopID();
+        }
+        EndTouchScrollChild(s);
+        return;
+    }
+
+    if (state.actorView == ActorView::Props) {
+        if (ImGui::Button("< Kembali ke Posisi##act_prop_back", ImVec2(halfW, 32.0f * s)) && ScrollClickAllowed()) {
+            state.actorView = ActorView::Transform;
+            state.showActorPropNumpad = false;
+            return;
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kDanger, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Lepas Objek##act_prop_clr", ImVec2(halfW, 32.0f * s)) && ScrollClickAllowed() && cb.onActorClearHeldProp) {
+            cb.onActorClearHeldProp();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::TextColored(kSuccess, "Dipegang: %s",
+                           state.draftActor.heldModelId > 0 ? state.draftActor.heldName.c_str() : "(Kosong)");
+
+        if (DrawSegTab("Tangan Kanan##hand_r", state.draftActor.heldHand == 0, state.uiOpacity, 30.0f * s, halfW)) {
+            state.draftActor.heldHand = 0;
+            if (state.draftActor.heldModelId > 0 && cb.onActorSetHeldProp) {
+                cb.onActorSetHeldProp(state.draftActor.heldModelId, state.draftActor.heldName.c_str(), 0,
+                                      state.draftActor.heldOffset.x, state.draftActor.heldOffset.y, state.draftActor.heldOffset.z,
+                                      state.draftActor.heldRot.x, state.draftActor.heldRot.y, state.draftActor.heldRot.z);
+            }
+        }
+        ImGui::SameLine();
+        if (DrawSegTab("Tangan Kiri##hand_l", state.draftActor.heldHand == 1, state.uiOpacity, 30.0f * s, halfW)) {
+            state.draftActor.heldHand = 1;
+            if (state.draftActor.heldModelId > 0 && cb.onActorSetHeldProp) {
+                cb.onActorSetHeldProp(state.draftActor.heldModelId, state.draftActor.heldName.c_str(), 1,
+                                      state.draftActor.heldOffset.x, state.draftActor.heldOffset.y, state.draftActor.heldOffset.z,
+                                      state.draftActor.heldRot.x, state.draftActor.heldRot.y, state.draftActor.heldRot.z);
+            }
+        }
+
+        ImGui::Spacing();
+        const float numToggleW = 68.0f * s;
+        const float applyW = 74.0f * s;
+        const float dispW = availW - numToggleW - applyW - sp * 2.0f;
+        char idDisp[32];
+        std::snprintf(idDisp, sizeof(idDisp), "ID: %s", state.actorPropIdBuf[0] ? state.actorPropIdBuf : "-");
+        ImGui::Button(idDisp, ImVec2(dispW, 30.0f * s));
+        ImGui::SameLine();
+        if (ImGui::Button(state.showActorPropNumpad ? "Tutup##apn_tgl" : "0-9##apn_tgl", ImVec2(numToggleW, 30.0f * s))) {
+            state.showActorPropNumpad = !state.showActorPropNumpad;
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Pakai##apn_use", ImVec2(applyW, 30.0f * s)) && cb.onActorSetHeldProp) {
+            const int32_t mid = std::atoi(state.actorPropIdBuf);
+            if (mid > 0) {
+                char customName[32];
+                std::snprintf(customName, sizeof(customName), "Objek #%d", mid);
+                cb.onActorSetHeldProp(mid, customName, state.draftActor.heldHand, 0.04f, 0.02f, 0.0f, 0.0f, 0.0f, 0.0f);
+                state.showActorPropNumpad = false;
+            }
+        }
+        ImGui::PopStyleColor(2);
+        if (state.showActorPropNumpad) {
+            DrawActorPropNumpad(state, s);
+        }
+        ImGui::Separator();
+
+        BeginTouchScrollChild("##actor_prop_list", ImVec2(0, 0), s);
+        const float rowW = ImGui::GetContentRegionAvail().x;
+        for (size_t i = 0; i < kHeldPropCount; ++i) {
+            const HeldPropEntry& p = kHeldProps[i];
+            ImGui::PushID(static_cast<int>(i));
+            const bool active = (state.draftActor.heldModelId == p.modelId);
+            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(active ? kSuccess : ImVec4(0.18f, 0.21f, 0.29f, 1.0f), btnAlpha));
+            ImGui::PushStyleColor(ImGuiCol_Text, active ? ImVec4(0.05f, 0.08f, 0.12f, 1.0f) : kText);
+            char lbl[96];
+            std::snprintf(lbl, sizeof(lbl), "%s (ID:%d)##prop_pick", p.name, p.modelId);
+            if (ImGui::Button(lbl, ImVec2(rowW, 34.0f * s)) && ScrollClickAllowed() && cb.onActorSetHeldProp) {
+                cb.onActorSetHeldProp(p.modelId, p.name, state.draftActor.heldHand,
+                                      p.offX, p.offY, p.offZ, p.rotX, p.rotY, p.rotZ);
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::PopID();
+        }
+        EndTouchScrollChild(s);
+        return;
+    }
+
+    BeginTouchScrollChild("##actor_transform_scroll", ImVec2(0, 0), s);
+    const float tfW = ImGui::GetContentRegionAvail().x;
+    const float tfHalf = (tfW - sp) * 0.5f;
+    const float tfBtnH = 34.0f * s;
+    bool changed = false;
+
+    const char* gTag = (state.draftActor.gender == ActorGender::Female) ? "FEMALE" : "MALE";
+    ImGui::TextColored(kText, "Atur Aktor: %s", state.draftActor.name.c_str());
+    ImGui::TextColored(kMuted, "ID: %d  [%s]", state.draftActor.modelId, gTag);
+    ImGui::Separator();
+
+    char animBtn[80];
+    std::snprintf(animBtn, sizeof(animBtn), "Anim: %s##act_open_anim",
+                  state.draftActor.animLabel.empty() ? "Pilih..." : state.draftActor.animLabel.c_str());
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.18f, 0.36f, 0.58f, 1.0f), btnAlpha));
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    if (ImGui::Button(animBtn, ImVec2(tfW, 36.0f * s)) && ScrollClickAllowed()) {
+        state.actorView = ActorView::Anims;
+    }
+    ImGui::PopStyleColor(2);
+
+    char propBtn[80];
+    std::snprintf(propBtn, sizeof(propBtn), "Pegang Objek: %s##act_open_prop",
+                  state.draftActor.heldModelId > 0 ? state.draftActor.heldName.c_str() : "Pilih...");
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.32f, 0.24f, 0.52f, 1.0f), btnAlpha));
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    if (ImGui::Button(propBtn, ImVec2(tfW, 36.0f * s)) && ScrollClickAllowed()) {
+        state.actorView = ActorView::Props;
+    }
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextColored(kText, "Posisi  (X:%.2f  Y:%.2f  Z:%.2f)",
+                       state.draftActor.pos.x, state.draftActor.pos.y, state.draftActor.pos.z);
+    ImGui::TextColored(kMuted, "Kecepatan gerak: %.2f (0.01 - 20.0)", state.moveStep);
+    static const float kMoveSteps[6] = { 0.01f, 0.10f, 0.50f, 2.0f, 5.0f, 20.0f };
+    static const char* kMoveLabels[6] = { "0.01", "0.1", "0.5", "2", "5", "20" };
+    DrawStepSelector("act_mv_step", &state.moveStep, kMoveSteps, kMoveLabels, 6, btnAlpha, s);
+    {
+        const float qW = (tfW - sp * 3.0f) / 4.0f;
+        if (ImGui::Button("-1.0##act_spd_m1", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep - 1.0f, 0.01f, 20.0f);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("-0.1##act_spd_m01", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep - 0.1f, 0.01f, 20.0f);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+0.1##act_spd_p01", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep + 0.1f, 0.01f, 20.0f);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+1.0##act_spd_p1", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep + 1.0f, 0.01f, 20.0f);
+        }
+
+        if (ImGui::Button("-0.05##act_spd_m005", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep - 0.05f, 0.01f, 20.0f);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("-0.01##act_spd_m001", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep - 0.01f, 0.01f, 20.0f);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+0.01##act_spd_p001", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep + 0.01f, 0.01f, 20.0f);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+0.05##act_spd_p005", ImVec2(qW, 28.0f * s))) {
+            state.moveStep = std::clamp(state.moveStep + 0.05f, 0.01f, 20.0f);
+        }
+    }
+
+    if (ImGui::Button("Maju (+Y)##act_fwd", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.pos.y += state.moveStep;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Mundur (-Y)##act_back", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.pos.y -= state.moveStep;
+        changed = true;
+    }
+    if (ImGui::Button("Kiri (-X)##act_left", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.pos.x -= state.moveStep;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Kanan (+X)##act_right", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.pos.x += state.moveStep;
+        changed = true;
+    }
+    if (ImGui::Button("Naik (+Z)##act_up", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.pos.z += state.moveStep;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Turun (-Z)##act_down", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.pos.z -= state.moveStep;
+        changed = true;
+    }
+
+    if (ImGui::Button("Taruh di Depan Player##act_player_pos", ImVec2(tfW, 34.0f * s)) && ScrollClickAllowed() && cb.onActorUsePlayerPos) {
+        cb.onActorUsePlayerPos();
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextColored(kText, "Rotasi / Arah Hadap  (Z: %.1f°)", state.draftActor.rot.z);
+    static const float kRotSteps[5] = { 1.0f, 5.0f, 15.0f, 45.0f, 90.0f };
+    static const char* kRotLabels[5] = { "1", "5", "15", "45", "90" };
+    DrawStepSelector("act_rot_step", &state.rotStep, kRotSteps, kRotLabels, 5, btnAlpha, s);
+
+    if (ImGui::Button("Putar Kiri (-Z)##act_rot_l", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.rot.z = std::fmod(state.draftActor.rot.z - state.rotStep + 360.0f, 360.0f);
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Putar Kanan (+Z)##act_rot_r", ImVec2(tfHalf, tfBtnH))) {
+        state.draftActor.rot.z = std::fmod(state.draftActor.rot.z + state.rotStep, 360.0f);
+        changed = true;
+    }
+    if (ImGui::Button("Reset Arah (0°)##act_rot_rst", ImVec2(tfW, 30.0f * s))) {
+        state.draftActor.rot.x = 0.0f;
+        state.draftActor.rot.y = 0.0f;
+        state.draftActor.rot.z = 0.0f;
+        changed = true;
+    }
+
+    if (changed && cb.onActorTransformChanged) {
+        cb.onActorTransformChanged();
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    if (ImGui::Button("Simpan Aktor##act_save", ImVec2(tfHalf, 38.0f * s)) && ScrollClickAllowed() && cb.onActorSave) {
+        cb.onActorSave();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kDanger, btnAlpha));
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    if (ImGui::Button(state.editingExistingActor ? "Batal##act_cancel" : "Batal & Hapus##act_cancel", ImVec2(tfHalf, 38.0f * s))
+        && ScrollClickAllowed() && cb.onActorCancel) {
+        cb.onActorCancel();
+    }
+    ImGui::PopStyleColor(2);
+
+    if (state.editingExistingActor) {
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Salin Aktor##act_tf_dup", ImVec2(tfW, 34.0f * s)) && ScrollClickAllowed() && cb.onDuplicateActor) {
+            cb.onDuplicateActor(state.draftActor.id);
+        }
+        ImGui::PopStyleColor(2);
+    }
+
+    EndTouchScrollChild(s);
+}
+
 static void DrawModelIdOverlay(const RemoveState& state, float displayW, float displayH, float s) {
     if (!state.showModelIds || !state.hasScreenProj || state.screenLabels.empty()) return;
 
@@ -1019,8 +1473,8 @@ static void DrawModelIdOverlay(const RemoveState& state, float displayW, float d
     if (!draw) return;
 
     const ImU32 pillBg     = IM_COL32(16, 17, 22, 195);
-    const ImU32 borderBld  = IM_COL32(96, 98, 246, 220);  // Indigo: rumah/pohon/tembok/pagar
-    const ImU32 borderObj  = IM_COL32(45, 212, 191, 220); // Teal: objek/props
+    const ImU32 borderBld  = IM_COL32(96, 98, 246, 220);
+    const ImU32 borderObj  = IM_COL32(45, 212, 191, 220);
     const ImU32 textCol    = IM_COL32(246, 247, 250, 255);
 
     for (const ScreenIdLabel& lbl : state.screenLabels) {
@@ -1253,7 +1707,6 @@ void DrawRemoveObjectUi(RemoveState& state,
     const float blend = std::clamp(dt * 12.0f, 0.0f, 1.0f);
     state.slideProgress += (target - state.slideProgress) * blend;
 
-    // Tick touch-scroll cooldown & fade indicator; reset cleanly when tab/view changes.
     if (g_tscroll.blockClickFrames > 0 && !g_tscroll.isDragging) {
         --g_tscroll.blockClickFrames;
     }
@@ -1262,10 +1715,12 @@ void DrawRemoveObjectUi(RemoveState& state,
     }
     const int curTab = static_cast<int>(state.tab);
     const int curMapView = static_cast<int>(state.mapView);
-    if (curTab != g_tscroll.lastTab || curMapView != g_tscroll.lastMapView) {
+    const int curActorView = static_cast<int>(state.actorView);
+    if (curTab != g_tscroll.lastTab || curMapView != g_tscroll.lastMapView || curActorView != g_tscroll.lastActorView) {
         ResetTouchScrollState();
         g_tscroll.lastTab = curTab;
         g_tscroll.lastMapView = curMapView;
+        g_tscroll.lastActorView = curActorView;
     }
 
     const float hitPad = 12.0f * s;
@@ -1273,7 +1728,7 @@ void DrawRemoveObjectUi(RemoveState& state,
     if (state.uiMode == UiMode::Chip) {
         const float chipW = 30.0f * s;
         const float chipH = 58.0f * s;
-        const float chipX = displayW - chipW; // flush against the right screen edge
+        const float chipX = displayW - chipW;
         const float chipY = displayH * 0.56f;
         state.chipRect = { true, chipX - hitPad, chipY - hitPad, displayW, chipY + chipH + hitPad };
 
@@ -1293,7 +1748,6 @@ void DrawRemoveObjectUi(RemoveState& state,
             const bool hovered = ImGui::IsItemHovered();
             const bool active = ImGui::IsItemActive();
 
-            // Fully transparent background: render ONLY the crisp arrow chevron (<)
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const float cx = p0.x + chipW * 0.62f;
             const float cy = p0.y + chipH * 0.50f;
@@ -1302,10 +1756,8 @@ void DrawRemoveObjectUi(RemoveState& state,
             const float arrowAlpha = active ? 1.0f : (hovered ? 0.98f : 0.88f);
             const ImU32 shadowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(0.0f, 0.0f, 0.0f, 1.0f), arrowAlpha * 0.55f));
             const ImU32 arrowCol = ImGui::ColorConvertFloat4ToU32(WithAlpha(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), arrowAlpha));
-            // Subtle shadow stroke so the white arrow stays readable over bright skies/ground
             dl->AddLine(ImVec2(cx + aw * 0.5f + 1.0f, cy - ah + 1.0f), ImVec2(cx - aw * 0.5f + 1.0f, cy + 1.0f), shadowCol, 3.6f * s);
             dl->AddLine(ImVec2(cx - aw * 0.5f + 1.0f, cy + 1.0f), ImVec2(cx + aw * 0.5f + 1.0f, cy + ah + 1.0f), shadowCol, 3.6f * s);
-            // Main crisp chevron
             dl->AddLine(ImVec2(cx + aw * 0.5f, cy - ah), ImVec2(cx - aw * 0.5f, cy), arrowCol, 2.8f * s);
             dl->AddLine(ImVec2(cx - aw * 0.5f, cy), ImVec2(cx + aw * 0.5f, cy + ah), arrowCol, 2.8f * s);
 
@@ -1341,8 +1793,10 @@ void DrawRemoveObjectUi(RemoveState& state,
             }
 
             const float tabH = 34.0f * s;
-            const float tabW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 3.0f) / 4.0f;
+            const float tabW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 4.0f) / 5.0f;
             if (DrawSegTab("Map##tab_map", state.tab == PanelTab::Map, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Map;
+            ImGui::SameLine();
+            if (DrawSegTab("Aktor##tab_act", state.tab == PanelTab::Actor, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Actor;
             ImGui::SameLine();
             if (DrawSegTab("Hapus##tab_rm", state.tab == PanelTab::Remove, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Remove;
             ImGui::SameLine();
@@ -1353,6 +1807,8 @@ void DrawRemoveObjectUi(RemoveState& state,
 
             if (state.tab == PanelTab::Map) {
                 DrawMapTab(state, callbacks, s);
+            } else if (state.tab == PanelTab::Actor) {
+                DrawActorTab(state, callbacks, s);
             } else if (state.tab == PanelTab::Remove) {
                 DrawRemoveTab(state, callbacks, s);
             } else if (state.tab == PanelTab::List) {
