@@ -22,7 +22,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.1, DamzMods)
+MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.2, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -73,7 +73,10 @@ using ObjectCreate1Fn      = void* (*)(int);
 using ObjectCreate2Fn      = void* (*)(int, bool);
 using ObjectNewFn          = void* (*)(size_t);
 using ObjectCtor2Fn        = void (*)(void*, int, bool);
+using CreateRwObjectFn     = void (*)(void*);
+using EntityDeleteFn       = void (*)(void*);
 using EntityUpdateFn       = void (*)(void*);
+constexpr uint64_t kEntityVisibleMask = 1ULL << 7;
 
 static RemoveState g_state;
 static RemoveUiCallbacks g_callbacks;
@@ -318,15 +321,27 @@ static void ApplyEntityTransformOnGameThread(void* ent, const Vec3& pos, const V
 
 static void DespawnEntityOnGameThread(void* ent) {
     if (!ent) return;
-    if (g_worldRemove) g_worldRemove(ent);
+    if (!g_worldRemove) {
+        WriteLog("WARN: cannot despawn owned object %p because CWorld::Remove is unavailable.", ent);
+        return;
+    }
+    // Only used for entities created by this plugin.
+    g_worldRemove(ent);
+    auto** vtable = *reinterpret_cast<void***>(ent);
+    if (vtable && vtable[1]) {
+        reinterpret_cast<EntityDeleteFn>(vtable[1])(ent);
+    } else {
+        WriteLog("WARN: CObject deleting destructor unavailable for entity %p.", ent);
+    }
 }
 
 static void* CreateObjectCompat(int modelId) {
-    if (g_objectCreate1) {
-        return g_objectCreate1(modelId);
-    }
+    // Android 2.10 exports CObject::Create(int, bool); prefer it first.
     if (g_objectCreate2) {
         return g_objectCreate2(modelId, true);
+    }
+    if (g_objectCreate1) {
+        return g_objectCreate1(modelId);
     }
     if (g_objectNew && g_objectCtor2) {
         // GTA SA CObject::operator new ignores size on pool allocator; 0x200 is safe on ARM64.
@@ -358,22 +373,44 @@ static void* SpawnObjectOnGameThread(const PlacedObject& obj, std::string& outSt
         outStatus = diag;
         return nullptr;
     }
-    if (!IsModelLoadedInGameInfo(obj.modelId)) {
-        outStatus = "Aset SAMP ID " + std::to_string(obj.modelId) + " belum terpasang di game.";
+    if (obj.modelId <= 0 || obj.modelId >= 26000 || !IsModelLoadedInGameInfo(obj.modelId)) {
+        WriteLog("Spawn blocked: model info missing or invalid for ID %d.", obj.modelId);
+        outStatus = "Model SA-MP ID " + std::to_string(obj.modelId) + " belum terdaftar di game.";
         return nullptr;
     }
     if (g_requestModel && g_loadRequested) {
-        g_requestModel(obj.modelId, 2);
+        g_requestModel(obj.modelId, 2); // STRFLAG_DONTDELETE
         g_loadRequested(false);
     }
     void* ent = CreateObjectCompat(obj.modelId);
-    if (!ent) {
-        outStatus = "Gagal spawn model ID " + std::to_string(obj.modelId) + ".";
+    if (!ent || reinterpret_cast<uintptr_t>(ent) < 0x10000) {
+        WriteLog("CreateObjectCompat failed for model ID %d (ent=%p).", obj.modelId, ent);
+        outStatus = "Gagal membuat objek model ID " + std::to_string(obj.modelId) + ".";
         return nullptr;
     }
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(ent);
+    auto** vtable = *reinterpret_cast<void***>(ent);
+    auto* rwObject = reinterpret_cast<void**>(base + 0x20);
+    auto* entityFlags = reinterpret_cast<uint64_t*>(base + 0x28);
+    if (entityFlags) *entityFlags |= kEntityVisibleMask;
+
+    if (rwObject && !*rwObject && vtable && vtable[8]) {
+        reinterpret_cast<CreateRwObjectFn>(vtable[8])(ent);
+    }
+
+    const bool hasRw = (rwObject && *rwObject != nullptr);
     ApplyEntityTransformOnGameThread(ent, obj.pos, obj.rot, obj.scale);
     g_worldAdd(ent);
-    outStatus = "Spawn OK: ID " + std::to_string(obj.modelId) + " (" + obj.name + ")";
+
+    WriteLog("Spawned SA-MP ID %d (%s) at (%.2f, %.2f, %.2f), entity=%p rw=%p.",
+             obj.modelId, obj.name.c_str(), obj.pos.x, obj.pos.y, obj.pos.z,
+             ent, rwObject ? *rwObject : nullptr);
+    if (hasRw) {
+        outStatus = "Spawn OK: ID " + std::to_string(obj.modelId) + " (" + obj.name + ")";
+    } else {
+        outStatus = "ID " + std::to_string(obj.modelId) + " dibuat, tapi mesh 3D (RW) kosong.";
+    }
     return ent;
 }
 
@@ -1201,7 +1238,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.1 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.2 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
