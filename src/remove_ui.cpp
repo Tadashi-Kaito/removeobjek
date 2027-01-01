@@ -233,31 +233,29 @@ static void DrawMapModelSearch(RemoveState& state, const RemoveUiCallbacks& cb, 
     ImGui::PopID();
 }
 
-static bool DrawAxisControl(const char* id, const char* label, float* value, float minV, float maxV,
-                            float step, const char* fmt, float s) {
-    bool changed = false;
+static void DrawStepSelector(const char* id, float* cur, const float* opts, const char** labels, int count, float btnAlpha, float s) {
     ImGui::PushID(id);
-    const float btnW = 34.0f * s;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float sliderW = std::max(60.0f, ImGui::GetContentRegionAvail().x - (btnW * 2.0f + spacing * 2.0f));
-
-    ImGui::TextColored(kMuted, "%s", label);
-    if (ImGui::Button("-##dec", ImVec2(btnW, 30.0f * s))) {
-        *value = std::clamp(*value - step, minV, maxV);
-        changed = true;
-    }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(sliderW);
-    if (ImGui::SliderFloat("##sl", value, minV, maxV, fmt)) {
-        changed = true;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("+##inc", ImVec2(btnW, 30.0f * s))) {
-        *value = std::clamp(*value + step, minV, maxV);
-        changed = true;
+    const float w = std::max(28.0f, (ImGui::GetContentRegionAvail().x - spacing * static_cast<float>(count - 1)) / static_cast<float>(count));
+    for (int i = 0; i < count; ++i) {
+        if (i > 0) ImGui::SameLine();
+        const bool sel = std::fabs(*cur - opts[i]) < 0.001f;
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(sel ? kAccent : ImVec4(0.145f, 0.158f, 0.210f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, sel ? kText : kMuted);
+        char lbl[32];
+        std::snprintf(lbl, sizeof(lbl), "%s##st_%d", labels[i], i);
+        if (ImGui::Button(lbl, ImVec2(w, 28.0f * s))) {
+            *cur = opts[i];
+        }
+        ImGui::PopStyleColor(2);
     }
     ImGui::PopID();
-    return changed;
+}
+
+static float WrapDeg180(float deg) {
+    while (deg > 180.0f) deg -= 360.0f;
+    while (deg < -180.0f) deg += 360.0f;
+    return deg;
 }
 
 static void AppendMapNameChar(RemoveState& state, char ch) {
@@ -483,8 +481,8 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
                     cb.onDeletePlacedObject(o.id);
                 }
                 ImGui::PopStyleColor();
-                ImGui::TextColored(kMuted, "  (%.1f, %.1f, %.1f)  scale %.2fx",
-                                   o.pos.x, o.pos.y, o.pos.z, o.scale);
+                ImGui::TextColored(kMuted, "  (%.1f, %.1f, %.1f)  L%.2f P%.2f T%.2f",
+                                   o.pos.x, o.pos.y, o.pos.z, o.scaleVec.x, o.scaleVec.y, o.scaleVec.z);
                 ImGui::Separator();
                 ImGui::PopID();
             }
@@ -644,43 +642,186 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
     }
 
     if (state.mapView == MapView::Transform) {
-        ImGui::Text("Atur Posisi / Scale / Rotasi");
+        ImGui::Text("Atur Posisi / Ukuran / Rotasi");
         ImGui::TextColored(kMuted, "ID %d - %s", state.draftObj.modelId, state.draftObj.name.c_str());
         ImGui::Separator();
 
-        static uint64_t s_lastTfKey = 0;
-        static Vec3 s_posAnchor {};
-        const uint64_t tfKey = (state.editingExistingObj ? 0x8000000000000000ULL : 0x4000000000000000ULL) ^
-                               (state.draftObj.id * 1315423911ULL) ^
-                               static_cast<uint64_t>(state.draftObj.modelId);
-        if (tfKey != s_lastTfKey ||
-            std::fabs(state.draftObj.pos.x - s_posAnchor.x) > 49.0f ||
-            std::fabs(state.draftObj.pos.y - s_posAnchor.y) > 49.0f ||
-            std::fabs(state.draftObj.pos.z - s_posAnchor.z) > 24.0f) {
-            s_lastTfKey = tfKey;
-            s_posAnchor = state.draftObj.pos;
-        }
-
-        ImGui::BeginChild("##transform_scroll", ImVec2(0, -96.0f * s), false);
+        const float tfBtnH = 38.0f * s;
+        ImGui::BeginChild("##transform_scroll", ImVec2(0, -56.0f * s), false);
         bool changed = false;
-        changed |= DrawAxisControl("px", "Posisi X", &state.draftObj.pos.x,
-                                   s_posAnchor.x - 50.0f, s_posAnchor.x + 50.0f, 0.25f, "%.2f", s);
-        changed |= DrawAxisControl("py", "Posisi Y", &state.draftObj.pos.y,
-                                   s_posAnchor.y - 50.0f, s_posAnchor.y + 50.0f, 0.25f, "%.2f", s);
-        changed |= DrawAxisControl("pz", "Posisi Z", &state.draftObj.pos.z,
-                                   s_posAnchor.z - 25.0f, s_posAnchor.z + 25.0f, 0.15f, "%.2f", s);
-        if (ImGui::Button("Taruh di Depan Player##tf_player_pos", ImVec2(-1.0f, 32.0f * s)) && cb.onUsePlayerPosForObject) {
-            cb.onUsePlayerPosForObject();
-            s_posAnchor = state.draftObj.pos;
+
+        // --- POSISI & KECEPATAN GERAK (0.1 - 20.0, tombol saja tanpa slider) ---
+        ImGui::TextColored(kText, "Posisi  (X:%.2f  Y:%.2f  Z:%.2f)",
+                           state.draftObj.pos.x, state.draftObj.pos.y, state.draftObj.pos.z);
+        state.moveStep = std::clamp(state.moveStep, 0.1f, 20.0f);
+        ImGui::TextColored(kMuted, "Kecepatan Gerak: %.1f (0.1 - 20)", state.moveStep);
+        static const float kPosSteps[6] = { 0.1f, 0.5f, 1.0f, 5.0f, 10.0f, 20.0f };
+        static const char* kPosLabels[6] = { "0.1", "0.5", "1", "5", "10", "20" };
+        DrawStepSelector("pos_step", &state.moveStep, kPosSteps, kPosLabels, 6, btnAlpha, s);
+        {
+            const float sp = ImGui::GetStyle().ItemSpacing.x;
+            const float qW = std::max(36.0f, (availW - sp * 3.0f) * 0.25f);
+            if (ImGui::Button("-1.0##spd_m1", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep - 1.0f, 0.1f, 20.0f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("-0.1##spd_m01", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep - 0.1f, 0.1f, 20.0f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+0.1##spd_p01", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep + 0.1f, 0.1f, 20.0f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+1.0##spd_p1", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep + 1.0f, 0.1f, 20.0f);
+            }
         }
 
-        ImGui::Separator();
-        changed |= DrawAxisControl("sc", "Scale", &state.draftObj.scale, 0.10f, 5.00f, 0.05f, "%.2fx", s);
+        if (ImGui::Button("Maju (+Y)##pos_fwd", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.pos.y += state.moveStep;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Mundur (-Y)##pos_back", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.pos.y -= state.moveStep;
+            changed = true;
+        }
 
+        if (ImGui::Button("Kiri (-X)##pos_left", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.pos.x -= state.moveStep;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Kanan (+X)##pos_right", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.pos.x += state.moveStep;
+            changed = true;
+        }
+
+        if (ImGui::Button("Naik (+Z)##pos_up", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.pos.z += state.moveStep;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Turun (-Z)##pos_down", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.pos.z -= state.moveStep;
+            changed = true;
+        }
+
+        if (ImGui::Button("Taruh di Depan Player##tf_player_pos", ImVec2(-1.0f, 34.0f * s)) && cb.onUsePlayerPosForObject) {
+            cb.onUsePlayerPosForObject();
+        }
+
+        // --- UKURAN / PANJANG / LEBAR / TINGGI (tombol saja) ---
+        ImGui::Spacing();
         ImGui::Separator();
-        changed |= DrawAxisControl("rx", "Rotasi X", &state.draftObj.rot.x, -180.0f, 180.0f, 5.0f, "%.0f deg", s);
-        changed |= DrawAxisControl("ry", "Rotasi Y", &state.draftObj.rot.y, -180.0f, 180.0f, 5.0f, "%.0f deg", s);
-        changed |= DrawAxisControl("rz", "Rotasi Z", &state.draftObj.rot.z, -180.0f, 180.0f, 5.0f, "%.0f deg", s);
+        ImGui::TextColored(kText, "Ukuran  (L:%.2f  P:%.2f  T:%.2f)",
+                           state.draftObj.scaleVec.x, state.draftObj.scaleVec.y, state.draftObj.scaleVec.z);
+        static const float kScSteps[5] = { 0.05f, 0.10f, 0.25f, 0.50f, 1.0f };
+        static const char* kScLabels[5] = { "0.05", "0.1", "0.25", "0.5", "1.0" };
+        DrawStepSelector("sc_step", &state.scaleStep, kScSteps, kScLabels, 5, btnAlpha, s);
+
+        if (ImGui::Button("Semua -##sc_all_dec", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.x = std::clamp(state.draftObj.scaleVec.x - state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scaleVec.y = std::clamp(state.draftObj.scaleVec.y - state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scaleVec.z = std::clamp(state.draftObj.scaleVec.z - state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Semua +##sc_all_inc", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.x = std::clamp(state.draftObj.scaleVec.x + state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scaleVec.y = std::clamp(state.draftObj.scaleVec.y + state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scaleVec.z = std::clamp(state.draftObj.scaleVec.z + state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+
+        if (ImGui::Button("Sempit (-L)##sc_x_dec", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.x = std::clamp(state.draftObj.scaleVec.x - state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Lebar (+L)##sc_x_inc", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.x = std::clamp(state.draftObj.scaleVec.x + state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+
+        if (ImGui::Button("Pendek (-P)##sc_y_dec", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.y = std::clamp(state.draftObj.scaleVec.y - state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Panjang (+P)##sc_y_inc", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.y = std::clamp(state.draftObj.scaleVec.y + state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+
+        if (ImGui::Button("Pendek (-T)##sc_z_dec", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.z = std::clamp(state.draftObj.scaleVec.z - state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Tinggi (+T)##sc_z_inc", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.scaleVec.z = std::clamp(state.draftObj.scaleVec.z + state.scaleStep, 0.05f, 20.0f);
+            state.draftObj.scale = (state.draftObj.scaleVec.x + state.draftObj.scaleVec.y + state.draftObj.scaleVec.z) / 3.0f;
+            changed = true;
+        }
+
+        if (ImGui::Button("Reset Ukuran (1.0x)##sc_reset", ImVec2(-1.0f, 32.0f * s))) {
+            state.draftObj.scaleVec = { 1.0f, 1.0f, 1.0f };
+            state.draftObj.scale = 1.0f;
+            changed = true;
+        }
+
+        // --- ROTASI (tombol saja, tanpa slider) ---
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextColored(kText, "Rotasi  (X:%.0f  Y:%.0f  Z:%.0f)",
+                           state.draftObj.rot.x, state.draftObj.rot.y, state.draftObj.rot.z);
+        static const float kRotSteps[5] = { 1.0f, 5.0f, 15.0f, 45.0f, 90.0f };
+        static const char* kRotLabels[5] = { "1°", "5°", "15°", "45°", "90°" };
+        DrawStepSelector("rot_step", &state.rotStep, kRotSteps, kRotLabels, 5, btnAlpha, s);
+
+        if (ImGui::Button("Putar Kiri (-Z)##rot_z_dec", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.rot.z = WrapDeg180(state.draftObj.rot.z - state.rotStep);
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Putar Kanan (+Z)##rot_z_inc", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.rot.z = WrapDeg180(state.draftObj.rot.z + state.rotStep);
+            changed = true;
+        }
+
+        if (ImGui::Button("Miring Depan (-X)##rot_x_dec", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.rot.x = WrapDeg180(state.draftObj.rot.x - state.rotStep);
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Miring Belakang (+X)##rot_x_inc", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.rot.x = WrapDeg180(state.draftObj.rot.x + state.rotStep);
+            changed = true;
+        }
+
+        if (ImGui::Button("Miring Kiri (-Y)##rot_y_dec", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.rot.y = WrapDeg180(state.draftObj.rot.y - state.rotStep);
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Miring Kanan (+Y)##rot_y_inc", ImVec2(halfW, tfBtnH))) {
+            state.draftObj.rot.y = WrapDeg180(state.draftObj.rot.y + state.rotStep);
+            changed = true;
+        }
+
+        if (ImGui::Button("Reset Rotasi (0°)##rot_reset", ImVec2(-1.0f, 32.0f * s))) {
+            state.draftObj.rot = { 0.0f, 0.0f, 0.0f };
+            changed = true;
+        }
 
         if (changed && cb.onTransformChanged) {
             cb.onTransformChanged();
@@ -700,7 +841,6 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             cb.onTransformCancel();
         }
         ImGui::PopStyleColor(2);
-
         ImGui::TextWrapped("%s", state.mapStatus.c_str());
     }
 }
