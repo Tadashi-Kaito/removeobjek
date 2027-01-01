@@ -24,7 +24,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.1, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.7.2, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -3010,7 +3010,9 @@ static void SetupCallbacks() {
         g_state.mapStatus = "Objek dihapus dari " + active->name + ".";
     };
 
-    // --- Actor callbacks (v0.7.1: preview mode + freeze fix) ---
+    // DrawRemoveObjectUi runs with g_stateMutex already held; UI callbacks execute
+    // synchronously on that same thread, so they must not lock g_stateMutex again.
+    // --- Actor callbacks (v0.7.2: prevent UI callback self-deadlock) ---
     auto enqueueActorPreviewCurrent = []() {
         const PedCatalogEntry* list = (g_state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
         const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
@@ -3042,7 +3044,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorSelectGender = [enqueueActorPreviewCurrent](ActorGender gender) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.actorGender = gender;
         g_state.actorPreviewIndex = 0;
         g_state.hasActorPreviewAnchor = true;
@@ -3056,7 +3057,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorPreviewStep = [enqueueActorPreviewCurrent](int delta) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
         if (count == 0) return;
         const int64_t next = (static_cast<int64_t>(g_state.actorPreviewIndex) + delta) % static_cast<int64_t>(count);
@@ -3065,7 +3065,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorPreviewPick = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         const PedCatalogEntry* list = (g_state.actorGender == ActorGender::Female) ? kFemalePeds : kMalePeds;
         const size_t count = (g_state.actorGender == ActorGender::Female) ? kFemalePedCount : kMalePedCount;
         if (count == 0) return;
@@ -3093,14 +3092,12 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorPreviewCancel = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.hasActorPreviewAnchor = false;
         g_state.actorView = ActorView::Home;
         g_state.actorStatus = "Preview aktor dibatalkan.";
         EnqueueActorCmd({ ActorCmdType::PreviewCancel, 0, {} });
     };
     g_callbacks.onSpawnActor = [](int32_t modelId, const char* name, ActorGender gender) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         PlacedActor a;
         a.id = g_state.nextActorId++;
         a.modelId = modelId;
@@ -3122,7 +3119,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onEditActor = [](uint64_t actorId) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         for (const PlacedActor& a : g_state.actors) {
             if (a.id == actorId) {
                 g_state.draftActor = a;
@@ -3136,7 +3132,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onDuplicateActor = [](uint64_t actorId) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         for (const PlacedActor& orig : g_state.actors) {
             if (orig.id == actorId) {
                 PlacedActor copy = orig;
@@ -3154,7 +3149,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onDeleteActor = [](uint64_t actorId) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         auto it = std::find_if(g_state.actors.begin(), g_state.actors.end(),
                                [actorId](const PlacedActor& a) { return a.id == actorId; });
         if (it != g_state.actors.end()) {
@@ -3168,7 +3162,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorTransformChanged = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         for (PlacedActor& a : g_state.actors) {
             if (a.id == g_state.draftActor.id) {
                 a.pos = g_state.draftActor.pos;
@@ -3180,7 +3173,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorUsePlayerPos = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.draftActor.pos = {
             g_playerX.load(std::memory_order_relaxed) + 2.5f,
             g_playerY.load(std::memory_order_relaxed),
@@ -3196,7 +3188,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorApplyAnim = [](const char* block, const char* name, const char* label, bool loop) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.draftActor.animBlock = block ? block : "";
         g_state.draftActor.animName = name ? name : "";
         g_state.draftActor.animLabel = label ? label : "";
@@ -3214,7 +3205,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorClearAnim = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.draftActor.animBlock.clear();
         g_state.draftActor.animName.clear();
         g_state.draftActor.animLabel.clear();
@@ -3232,7 +3222,6 @@ static void SetupCallbacks() {
     g_callbacks.onActorSetHeldProp = [](int32_t modelId, const char* name, int8_t hand,
                                         float offX, float offY, float offZ,
                                         float rotX, float rotY, float rotZ) {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.draftActor.heldModelId = modelId;
         g_state.draftActor.heldName = name ? name : ("Objek #" + std::to_string(modelId));
         g_state.draftActor.heldHand = hand;
@@ -3252,7 +3241,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorClearHeldProp = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         g_state.draftActor.heldModelId = 0;
         g_state.draftActor.heldName.clear();
         for (PlacedActor& a : g_state.actors) {
@@ -3266,7 +3254,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorSave = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         for (PlacedActor& a : g_state.actors) {
             if (a.id == g_state.draftActor.id) {
                 a = g_state.draftActor;
@@ -3279,7 +3266,6 @@ static void SetupCallbacks() {
     };
 
     g_callbacks.onActorCancel = []() {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
         if (g_state.editingExistingActor) {
             for (PlacedActor& a : g_state.actors) {
                 if (a.id == g_state.originalEditActor.id) {
@@ -3595,7 +3581,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.7.0 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.7.2 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
