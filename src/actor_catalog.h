@@ -90,10 +90,7 @@ inline constexpr PedCatalogEntry kMalePeds[] = {
     { 285, "Pasukan SWAT",                 "Polisi" },
     { 286, "Agen FBI",                     "Polisi" },
     { 287, "Tentara (Army)",               "Militer" },
-    // Temporarily disabled: old crash dump recorded model ID 294 in the
-    // CPed::SetModelIndex -> RpAnimBlendClumpInit null-clump crash path.
-    // Keep disabled until the Android ModelExtras interaction is verified.
-
+    { 294, "Wu Zi Mu (Jas Hitam)",         "Bisnis" },
 };
 inline constexpr size_t kMalePedCount = sizeof(kMalePeds) / sizeof(kMalePeds[0]);
 
@@ -256,25 +253,25 @@ inline constexpr size_t kActorAnimCount = sizeof(kActorAnims) / sizeof(kActorAni
 // KATALOG OBJEK PEGANGAN AKTOR (Handheld Props / Tools)
 // ============================================================
 inline constexpr HeldPropEntry kHeldProps[] = {
-    { 18644, "Obeng (Screwdriver)",    0.04f,  0.02f, -0.02f,  90.0f,  0.0f,   0.0f, "BOMBER",      "BOM_Plant_Loop", "Jongkok Kerja" },
-    { 2712,  "Sapu (Broom)",           0.04f,  0.02f, -0.10f,   0.0f,  0.0f,   0.0f, "BD_FIRE",     "wash_up",        "Menyapu / Bersih" },
-    { 337,   "Sekop (Shovel)",         0.04f,  0.02f, -0.10f,   0.0f,  0.0f,   0.0f, "COP_AMBIENT", "Copbrowse_loop", "Menggali / Periksa" },
-    { 19631, "Linggis (Crowbar)",      0.04f,  0.02f,  0.00f,  90.0f,  0.0f,   0.0f, "BOMBER",      "BOM_Plant_Loop", "Congkel / Kerja" },
-    { 18635, "Palu (Hammer)",          0.04f,  0.02f,  0.00f,  90.0f,  0.0f,   0.0f, "COP_AMBIENT", "Copbrowse_loop", "Mengetuk / Kerja" },
-    { 18633, "Kunci Inggris",          0.04f,  0.02f,  0.00f,  90.0f,  0.0f,   0.0f, "BOMBER",      "BOM_Plant_Loop", "Perbaiki" },
-    { 18641, "Senter (Flashlight)",    0.04f,  0.04f,  0.00f,  90.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_loop",   "Senter / Jaga" },
-    { 336,   "Tongkat Bisbol",         0.04f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "BASEBALL",    "Bat_IDLE",       "Pose Tongkat" },
-    { 366,   "Pemadam Api",            0.05f,  0.05f, -0.05f,   0.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_watch",  "Siaga Pemadam" },
-    { 367,   "Kamera",                 0.04f,  0.06f,  0.00f,   0.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_think",  "Memotret / Bidik" },
-    { 330,   "HP / Ponsel",            0.03f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_watch",  "Lihat HP" },
-    { 1485,  "Rokok / Cerutu",         0.02f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "SMOKING",     "M_smkstnd_loop", "Merokok" },
-    { 1486,  "Botol Minum",            0.03f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "BAR",         "dnk_stndM_loop", "Minum" },
-    { 19835, "Gelas Kopi",             0.03f,  0.03f,  0.00f,   0.0f,  0.0f,   0.0f, "BAR",         "dnk_stndM_loop", "Minum Kopi" },
-    { 1210,  "Koper / Tas",            0.05f,  0.00f, -0.22f,   0.0f,  0.0f,  90.0f, "DEALER",      "DEALER_IDLE",    "Pegang Koper" },
-    { 19610, "Mikrofon",               0.03f,  0.03f,  0.02f,   0.0f,  0.0f,   0.0f, "ON_LOOKERS",  "shout_01",       "Nyanyi / Bicara" },
-    { 19579, "Papan Klip",             0.04f,  0.05f,  0.00f,  90.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_think",  "Cek Papan" },
-    { 19317, "Gitar",                  0.06f,  0.06f,  0.00f,   0.0f,  0.0f,   0.0f, "DANCING",     "dnce_M_a",       "Main Gitar" },
-    { 19418, "Borgol",                 0.03f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_loop",   "Siaga Borgol" },
+    { 18644, "Obeng (Screwdriver)",    0.04f,  0.02f, -0.02f,  90.0f,  0.0f,   0.0f, "CAR",         "Fixn_Car_Loop",    "Memperbaiki" },
+    { 2712,  "Sapu (Broom)",           0.04f,  0.02f, -0.10f,   0.0f,  0.0f,   0.0f, "POOL",        "POOL_Idle_Stance", "Pegang Gagang" },
+    { 337,   "Sekop (Shovel)",         0.04f,  0.02f, -0.10f,   0.0f,  0.0f,   0.0f, "BOMBER",      "BOM_Plant_Loop",   "Menggali / Bungkuk" },
+    { 19631, "Linggis (Crowbar)",      0.04f,  0.02f,  0.00f,  90.0f,  0.0f,   0.0f, "CAR",         "Fixn_Car_Loop",    "Congkel / Kerja" },
+    { 18635, "Palu (Hammer)",          0.04f,  0.02f,  0.00f,  90.0f,  0.0f,   0.0f, "BASEBALL",    "Bat_1",            "Ayun / Ketuk" },
+    { 18633, "Kunci Inggris",          0.04f,  0.02f,  0.00f,  90.0f,  0.0f,   0.0f, "CAR",         "Fixn_Car_Loop",    "Perbaiki Baut" },
+    { 18641, "Senter (Flashlight)",    0.04f,  0.04f,  0.00f,  90.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_loop",     "Jaga / Senter" },
+    { 336,   "Tongkat Bisbol",         0.04f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "BASEBALL",    "Bat_IDLE",         "Pose Tongkat" },
+    { 366,   "Pemadam Api",            0.05f,  0.05f, -0.05f,   0.0f,  0.0f,   0.0f, "SPRAYCAN",    "spraycan_fire",    "Semprot Pemadam" },
+    { 367,   "Kamera",                 0.04f,  0.06f,  0.00f,   0.0f,  0.0f,   0.0f, "CAMERA",      "camstnd_idleloop", "Bidik Kamera" },
+    { 330,   "HP / Ponsel",            0.03f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "PED",         "phone_talk",       "Telepon" },
+    { 1485,  "Rokok / Cerutu",         0.02f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "SMOKING",     "M_smkstnd_loop",   "Merokok" },
+    { 1486,  "Botol Minum",            0.03f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "BAR",         "dnk_stndM_loop",   "Minum" },
+    { 19835, "Gelas Kopi",             0.03f,  0.03f,  0.00f,   0.0f,  0.0f,   0.0f, "BAR",         "dnk_stndM_loop",   "Minum Kopi" },
+    { 1210,  "Koper / Tas",            0.05f,  0.00f, -0.22f,   0.0f,  0.0f,  90.0f, "CARRY",       "crry_prtial",      "Bawa Koper" },
+    { 19610, "Mikrofon",               0.03f,  0.03f,  0.02f,   0.0f,  0.0f,   0.0f, "RAPPING",     "RAP_A_Loop",       "Rap / Nyanyi" },
+    { 19579, "Papan Klip",             0.04f,  0.05f,  0.00f,  90.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_think",    "Cek Papan" },
+    { 19317, "Gitar",                  0.06f,  0.06f,  0.00f,   0.0f,  0.0f,   0.0f, "RAPPING",     "RAP_A_Loop",       "Main Gitar" },
+    { 19418, "Borgol",                 0.03f,  0.02f,  0.00f,   0.0f,  0.0f,   0.0f, "COP_AMBIENT", "Coplook_loop",     "Siaga Borgol" },
 };
 inline constexpr size_t kHeldPropCount = sizeof(kHeldProps) / sizeof(kHeldProps[0]);
 
