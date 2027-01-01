@@ -22,7 +22,7 @@
 
 #if DAMZ_HAS_AML
 #include <mod/amlmod.h>
-MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.4, DamzMods)
+MYMOD(net.damz.mapeditor, DamzMapEditor, 0.5.5, DamzMods)
 #endif
 
 #if DAMZ_HAS_IMGUI
@@ -30,13 +30,13 @@ MYMOD(net.damz.removeobject64, DamzRemoveObject, 0.5.4, DamzMods)
 #include "backends/imgui_impl_opengl3.h"
 #endif
 
-#define LOG_TAG "DamzRemoveObject"
+#define LOG_TAG "DamzMapEditor"
 
 namespace damz::rmobj {
 namespace {
 
-constexpr const char* kDataRootPrimary  = "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/DamzMods/RemoveObject";
-constexpr const char* kDataRootFallback = "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/DamzMods/RemoveObject";
+constexpr const char* kDataRootPrimary  = "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/DamzMods/MapEditor/maps";
+constexpr const char* kDataRootFallback = "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/DamzMods/MapEditor/maps";
 
 constexpr int kTouchRelease = 1;
 constexpr int kTouchPush    = 2;
@@ -206,16 +206,29 @@ static void EnsureDir(const std::string& path) {
 
 static void InitDataDirectories() {
     g_state.dataRoot = kDataRootPrimary;
-    EnsureDir("/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/DamzMods");
+    EnsureDir("/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/DamzMods");
+    EnsureDir("/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/DamzMods/MapEditor");
     EnsureDir(g_state.dataRoot);
 
     struct stat st {};
     if (stat(g_state.dataRoot.c_str(), &st) != 0) {
         g_state.dataRoot = kDataRootFallback;
-        EnsureDir("/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/DamzMods");
+        EnsureDir("/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/DamzMods");
+        EnsureDir("/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/DamzMods/MapEditor");
         EnsureDir(g_state.dataRoot);
     }
-    g_logPath = g_state.dataRoot + "/DamzRemoveObject.log";
+    g_logPath = g_state.dataRoot + "/DamzMapEditor.log";
+    // Reset log file fresh on every GTA SA launch so data does not pile up
+    FILE* f = std::fopen(g_logPath.c_str(), "w");
+    if (f) {
+        std::time_t now = std::time(nullptr);
+        std::tm tmBuf {};
+        localtime_r(&now, &tmBuf);
+        char ts[32];
+        std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
+        std::fprintf(f, "[%s] === DamzMapEditor v0.5.5 session start (log reset) ===\n", ts);
+        std::fclose(f);
+    }
 }
 
 static bool ReadEntityInfoSafe(void* ent, int32_t& outModelId, Vec3& outPos, bool& outIsBuilding) {
@@ -1337,7 +1350,7 @@ static void HookedAndTouchEvent(int type, int fingerId, int x, int y) {
 
 #if DAMZ_HAS_AML
 ON_MOD_PRELOAD() {
-    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "DamzRemoveObject64 OnModPreLoad");
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "DamzMapEditor OnModPreLoad");
 }
 
 ON_MOD_LOAD() {
@@ -1351,7 +1364,7 @@ ON_MOD_LOAD() {
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
 
-    WriteLog("OnModLoad ready v0.5.4 (root=%s, loadedRules=%d, count=%zu).",
+    WriteLog("OnModLoad ready v0.5.5 (root=%s, loadedRules=%d, count=%zu).",
              g_state.dataRoot.c_str(), loaded ? 1 : 0, g_state.rules.size());
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
