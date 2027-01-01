@@ -364,7 +364,7 @@ bool LoadMapsFromJson(const std::string& dataRoot,
                                 if (!ExtractNumber(objJson, "model_id", modelVal)) continue;
 
                                 PlacedObject po;
-                                double oid = 0.0, x = 0.0, y = 0.0, z = 0.0, rx = 0.0, ry = 0.0, rz = 0.0, sc = 1.0;
+                                double oid = 0.0, x = 0.0, y = 0.0, z = 0.0, rx = 0.0, ry = 0.0, rz = 0.0, sc = 1.0;\n                                double sx = 1.0, sy = 1.0, sz = 1.0, ms = 0.25, ss = 0.05, rs = 5.0;
                                 if (ExtractNumber(objJson, "id", oid) && oid > 0.0) po.id = static_cast<uint64_t>(oid);
                                 else po.id = maxObjId + 1;
                                 if (po.id > maxObjId) maxObjId = po.id;
