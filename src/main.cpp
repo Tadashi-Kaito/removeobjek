@@ -807,12 +807,12 @@ static void RefreshRegisteredCatalogsOnGameThread() {
     if (!sampReg.empty()) {
         for (size_t idx : sampReg) {
             g_state.sampCatCounts[static_cast<size_t>(ObjectSubCategory::All)]++;
-            g_state.sampCatCounts[static_cast<size_t>(ClassifySampObjectName(sampCat[idx].name))]++;
+            g_state.sampCatCounts[static_cast<size_t>(ClassifySampObjectName(sampCat[idx].name.c_str()))]++;
         }
     } else {
         for (size_t i = 0; i < sampCat.size(); ++i) {
             g_state.sampCatCounts[static_cast<size_t>(ObjectSubCategory::All)]++;
-            g_state.sampCatCounts[static_cast<size_t>(ClassifySampObjectName(sampCat[i].name))]++;
+            g_state.sampCatCounts[static_cast<size_t>(ClassifySampObjectName(sampCat[i].name.c_str()))]++;
         }
     }
 
@@ -940,7 +940,7 @@ static void SetupCallbacks() {
         g_state.lastStatus = "Semua rule dihapus.";
     };
 
-    // --- Mapping Object Spawn Callbacks (v0.5.7: sub-categories) ---
+    // --- Mapping Object Spawn Callbacks (v0.5.3: live GTA SA + SA-MP catalog) ---
     auto makePreviewObj = [](size_t idx) -> PlacedObject {
         PlacedObject po;
         po.id = 0;
@@ -1082,13 +1082,13 @@ static void SetupCallbacks() {
             g_state.filteredSampIndices.clear();
             if (!g_state.sampRegisteredIndices.empty()) {
                 for (size_t idx : g_state.sampRegisteredIndices) {
-                    if (cat == ObjectSubCategory::All || ClassifySampObjectName(sampCat[idx].name) == cat) {
+                    if (cat == ObjectSubCategory::All || ClassifySampObjectName(sampCat[idx].name.c_str()) == cat) {
                         g_state.filteredSampIndices.push_back(idx);
                     }
                 }
             } else {
                 for (size_t i = 0; i < sampCat.size(); ++i) {
-                    if (cat == ObjectSubCategory::All || ClassifySampObjectName(sampCat[i].name) == cat) {
+                    if (cat == ObjectSubCategory::All || ClassifySampObjectName(sampCat[i].name.c_str()) == cat) {
                         g_state.filteredSampIndices.push_back(i);
                     }
                 }
