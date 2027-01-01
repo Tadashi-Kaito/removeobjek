@@ -591,13 +591,21 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         } else {
             for (const PlacedObject& o : active->objects) {
                 ImGui::PushID(static_cast<int>(o.id));
-                const float delW = 56.0f * s;
-                const float editW = std::max(80.0f, ImGui::GetContentRegionAvail().x - delW - spacing);
+                const float delW = 52.0f * s;
+                const float copyW = 48.0f * s;
+                const float editW = std::max(60.0f, ImGui::GetContentRegionAvail().x - delW - copyW - spacing * 2.0f);
                 char label[128];
                 std::snprintf(label, sizeof(label), "%d - %s##edit_obj", o.modelId, o.name.c_str());
                 if (ImGui::Button(label, ImVec2(editW, 34.0f * s)) && ScrollClickAllowed() && cb.onEditPlacedObject) {
                     cb.onEditPlacedObject(o.id);
                 }
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kText);
+                if (ImGui::Button("Salin##copy_obj", ImVec2(copyW, 34.0f * s)) && ScrollClickAllowed() && cb.onDuplicatePlacedObject) {
+                    cb.onDuplicatePlacedObject(o.id);
+                }
+                ImGui::PopStyleColor(2);
                 ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
                 if (ImGui::Button("Hapus##del_obj", ImVec2(delW, 34.0f * s)) && ScrollClickAllowed() && cb.onDeletePlacedObject) {
@@ -777,31 +785,50 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
         const float prevRotStep = state.rotStep;
         bool changed = false;
 
-        // --- POSISI & KECEPATAN GERAK (0.1 - 20.0, tombol saja tanpa slider) ---
+        // --- POSISI & KECEPATAN GERAK (0.01 - 20.0, tombol saja tanpa slider) ---
         ImGui::TextColored(kText, "Posisi  (X:%.2f  Y:%.2f  Z:%.2f)",
                            state.draftObj.pos.x, state.draftObj.pos.y, state.draftObj.pos.z);
-        state.moveStep = std::clamp(state.moveStep, 0.1f, 20.0f);
-        ImGui::TextColored(kMuted, "Kecepatan Gerak: %.1f (0.1 - 20)", state.moveStep);
-        static const float kPosSteps[6] = { 0.1f, 0.5f, 1.0f, 5.0f, 10.0f, 20.0f };
-        static const char* kPosLabels[6] = { "0.1", "0.5", "1", "5", "10", "20" };
-        DrawStepSelector("pos_step", &state.moveStep, kPosSteps, kPosLabels, 6, btnAlpha, s);
+        state.moveStep = std::clamp(state.moveStep, 0.01f, 20.0f);
+        ImGui::TextColored(kMuted, "Kecepatan Gerak: %.2f (0.01 - 20.0)", state.moveStep);
+        static const float kPosStepsLow[4] = { 0.01f, 0.05f, 0.1f, 0.5f };
+        static const char* kPosLabelsLow[4] = { "0.01", "0.05", "0.1", "0.5" };
+        static const float kPosStepsHigh[4] = { 1.0f, 5.0f, 10.0f, 20.0f };
+        static const char* kPosLabelsHigh[4] = { "1", "5", "10", "20" };
+        DrawStepSelector("pos_step_lo", &state.moveStep, kPosStepsLow, kPosLabelsLow, 4, btnAlpha, s);
+        DrawStepSelector("pos_step_hi", &state.moveStep, kPosStepsHigh, kPosLabelsHigh, 4, btnAlpha, s);
         {
             const float sp = ImGui::GetStyle().ItemSpacing.x;
             const float qW = std::max(36.0f, (availW - sp * 3.0f) * 0.25f);
             if (ImGui::Button("-1.0##spd_m1", ImVec2(qW, 28.0f * s))) {
-                state.moveStep = std::clamp(state.moveStep - 1.0f, 0.1f, 20.0f);
+                state.moveStep = std::clamp(state.moveStep - 1.0f, 0.01f, 20.0f);
             }
             ImGui::SameLine();
             if (ImGui::Button("-0.1##spd_m01", ImVec2(qW, 28.0f * s))) {
-                state.moveStep = std::clamp(state.moveStep - 0.1f, 0.1f, 20.0f);
+                state.moveStep = std::clamp(state.moveStep - 0.1f, 0.01f, 20.0f);
             }
             ImGui::SameLine();
             if (ImGui::Button("+0.1##spd_p01", ImVec2(qW, 28.0f * s))) {
-                state.moveStep = std::clamp(state.moveStep + 0.1f, 0.1f, 20.0f);
+                state.moveStep = std::clamp(state.moveStep + 0.1f, 0.01f, 20.0f);
             }
             ImGui::SameLine();
             if (ImGui::Button("+1.0##spd_p1", ImVec2(qW, 28.0f * s))) {
-                state.moveStep = std::clamp(state.moveStep + 1.0f, 0.1f, 20.0f);
+                state.moveStep = std::clamp(state.moveStep + 1.0f, 0.01f, 20.0f);
+            }
+
+            if (ImGui::Button("-0.05##spd_m005", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep - 0.05f, 0.01f, 20.0f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("-0.01##spd_m001", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep - 0.01f, 0.01f, 20.0f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+0.01##spd_p001", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep + 0.01f, 0.01f, 20.0f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+0.05##spd_p005", ImVec2(qW, 28.0f * s))) {
+                state.moveStep = std::clamp(state.moveStep + 0.05f, 0.01f, 20.0f);
             }
         }
 
@@ -835,9 +862,16 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
             changed = true;
         }
 
-        if (ImGui::Button("Taruh di Depan Player##tf_player_pos", ImVec2(-1.0f, 34.0f * s)) && cb.onUsePlayerPosForObject) {
+        if (ImGui::Button("Taruh di Depan Player##tf_player_pos", ImVec2(halfW, 34.0f * s)) && ScrollClickAllowed() && cb.onUsePlayerPosForObject) {
             cb.onUsePlayerPosForObject();
         }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Salin Objek##tf_copy", ImVec2(halfW, 34.0f * s)) && ScrollClickAllowed() && cb.onDuplicateCurrentObject) {
+            cb.onDuplicateCurrentObject();
+        }
+        ImGui::PopStyleColor(2);
 
         // --- UKURAN / PANJANG / LEBAR / TINGGI (tombol saja) ---
         ImGui::Spacing();
