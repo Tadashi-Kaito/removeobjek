@@ -11,6 +11,7 @@ set(AML_DIR "${CMAKE_SOURCE_DIR}/third_party/aml")
 add_library(DamzMapEditor SHARED
     src/remove_storage.cpp
     src/remove_ui.cpp
+    src/actor_system.cpp
     src/main.cpp
 )
 
