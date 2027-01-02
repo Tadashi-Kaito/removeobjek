@@ -77,7 +77,8 @@ static bool IsTrackedVehicleLive(void* veh,
                                  bool poolValid) {
     if (!veh || reinterpret_cast<uintptr_t>(veh) < 0x10000) return false;
     if (poolValid && livePool && livePool->find(veh) == livePool->end()) return false;
-    const int16_t curModel = *reinterpret_cast<const int16_t*>(reinterpret_cast<uintptr_t>(veh) + 0x2A);
+    // Android 2.10 ARM64 CEntity::m_nModelIndex is at offset +0x32 (uint16_t).
+    const uint16_t curModel = *reinterpret_cast<const uint16_t*>(reinterpret_cast<uintptr_t>(veh) + 0x32);
     if (expectedModelId > 0 && curModel != expectedModelId) return false;
     return true;
 }
@@ -172,7 +173,12 @@ static void DespawnVehicleOnGameThread(void* veh,
                                        int32_t expectedModelId,
                                        const std::unordered_set<void*>* livePool,
                                        bool poolValid) {
-    if (!IsTrackedVehicleLive(veh, expectedModelId, livePool, poolValid)) return;
+    if (!IsTrackedVehicleLive(veh, expectedModelId, livePool, poolValid)) {
+        if (g_deps.writeLog) {
+            g_deps.writeLog("DespawnVehicle skipped (not live): ptr=%p model=%d.", veh, expectedModelId);
+        }
+        return;
+    }
     if (g_deps.worldRemove) {
         g_deps.worldRemove(veh);
     }
