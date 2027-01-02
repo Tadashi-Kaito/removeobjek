@@ -183,7 +183,7 @@ inline constexpr SpecialPedCatalogEntry kSpecialPeds[] = {
     { "bb",      "Big Bear (Besar)",      "Cerita" },
     { "bbthin",  "Big Bear (Kurus)",      "Cerita" },
     { "jethro",  "Jethro",                "Cerita" },
-    { "dwaine",  "Dwaine",                "Cerita" },
+    { "dwayne",  "Dwaine",                "Cerita" },
     { "janitor", "Janitor Kasino",        "Staf" },
 };
 inline constexpr size_t kSpecialPedCount = sizeof(kSpecialPeds) / sizeof(kSpecialPeds[0]);
