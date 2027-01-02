@@ -3158,6 +3158,7 @@ static void SetupCallbacks() {
                 break;
             }
         }
+        if (g_state.activeMapId != 0) SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
         EnqueueActorCmd({ ActorCmdType::ApplyAnim, g_state.draftActor.id, g_state.draftActor });
     };
 
@@ -3173,6 +3174,7 @@ static void SetupCallbacks() {
                 break;
             }
         }
+        if (g_state.activeMapId != 0) SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
         EnqueueActorCmd({ ActorCmdType::ClearAnim, g_state.draftActor.id, {} });
     };
 

@@ -910,7 +910,11 @@ void ProcessActorCommandsOnGameThread() {
                     ent.ped = ped;
                     livePedPool.insert(ped);
                     if (!ent.data.animBlock.empty() && !ent.data.animName.empty()) {
-                        ApplyActorAnimOnGameThread(ent, now);
+                        // Defer applying animation slightly after spawn so CPed's initial
+                        // idle task / RpClump hierarchy does not overwrite it on frame 0.
+                        ent.appliedAnimBlock.clear();
+                        ent.appliedAnimName.clear();
+                        ent.animRetryMs = now + 450;
                     }
                     if (ent.data.heldModelId > 0) {
                         UpdateActorHeldPropOnGameThread(ent, &liveObjPool, objPoolValid);
@@ -1082,7 +1086,9 @@ void MaintainActiveActorsOnGameThread(const Vec3& playerPos, int64_t nowMs) {
                     ent.appliedAnimName.clear();
                     livePedPool.insert(ped);
                     if (!ent.data.animBlock.empty() && !ent.data.animName.empty()) {
-                        ApplyActorAnimOnGameThread(ent, nowMs);
+                        ent.appliedAnimBlock.clear();
+                        ent.appliedAnimName.clear();
+                        ent.animRetryMs = nowMs + 450;
                     }
                     if (ent.data.heldModelId > 0) {
                         UpdateActorHeldPropOnGameThread(ent, &liveObjPool, objPoolValid);
