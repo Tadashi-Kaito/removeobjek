@@ -158,7 +158,7 @@ static void* SpawnVehicleOnGameThread(const PlacedVehicle& vdata,
 
     if (g_deps.applyEntityTransform) {
         const Vec3 oneScale { 1.0f, 1.0f, 1.0f };
-        g_deps.applyEntityTransform(veh, vdata.pos, vdata.rot, oneScale, true);
+        g_deps.applyEntityTransform(veh, vdata.pos, vdata.rot, oneScale, false);
     }
     if (g_deps.writeLog) {
         g_deps.writeLog("SpawnVehicle ok: id=%d name='%s' ptr=%p pos=(%.2f,%.2f,%.2f) rotZ=%.1f.",
@@ -257,7 +257,7 @@ void ProcessVehicleCommandsOnGameThread() {
                     if (IsTrackedVehicleLive(it->second.veh, it->second.modelId, &livePool, poolValid)
                         && g_deps.applyEntityTransform) {
                         const Vec3 oneScale { 1.0f, 1.0f, 1.0f };
-                        g_deps.applyEntityTransform(it->second.veh, cmd.data.pos, cmd.data.rot, oneScale, true);
+                        g_deps.applyEntityTransform(it->second.veh, cmd.data.pos, cmd.data.rot, oneScale, false);
                     }
                 }
                 break;
@@ -283,10 +283,29 @@ void MaintainActiveVehiclesOnGameThread(const Vec3& playerPos, int64_t nowMs) {
 
     std::unordered_set<void*> livePool;
     const bool poolValid = CollectLiveVehiclePool(livePool);
-    (void)poolValid;
+
+    uint64_t editingVehicleId = 0;
+    if (g_deps.state && g_deps.stateMutex) {
+        std::lock_guard<std::mutex> lock(*g_deps.stateMutex);
+        if (g_deps.state->vehicleView == VehicleView::Transform) {
+            editingVehicleId = g_deps.state->draftVehicle.id;
+        }
+    }
 
     for (auto& kv : g_spawnedVehicles) {
         SpawnedVehicleEnt& ent = kv.second;
+
+        // While editing position/rotation, pin vehicle every frame without CWorld remove/add
+        // so it stays completely still (no gravity drop, suspension bounce, or pop-in motion).
+        if (!ent.waitingForModel && kv.first == editingVehicleId) {
+            if (IsTrackedVehicleLive(ent.veh, ent.modelId, &livePool, poolValid)
+                && g_deps.applyEntityTransform) {
+                const Vec3 oneScale { 1.0f, 1.0f, 1.0f };
+                g_deps.applyEntityTransform(ent.veh, ent.data.pos, ent.data.rot, oneScale, false);
+            }
+            continue;
+        }
+
         if (!ent.waitingForModel) continue;
         if (nowMs < ent.respawnRetryMs) continue;
 
