@@ -12,6 +12,7 @@ add_library(DamzMapEditor SHARED
     src/remove_storage.cpp
     src/remove_ui.cpp
     src/actor_system.cpp
+    src/vehicle_system.cpp
     src/main.cpp
 )
 
