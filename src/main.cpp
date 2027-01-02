@@ -4,6 +4,7 @@
 #include "samp_catalog.h"
 #include "actor_catalog.h"
 #include "actor_system.h"
+#include "vehicle_system.h"
 
 #include <algorithm>
 #include <android/log.h>
@@ -158,6 +159,11 @@ static GetColModelFn        g_getColModel = nullptr;
 static void**               g_modelInfoPtrs = nullptr;
 static RawPool**            g_pedPoolPtr = nullptr;
 static GetPoolObjFn         g_getPed = nullptr;
+
+using CreateCarForScriptFn = void*(*)(int, Vec3, uint8_t);
+static RawPool**            g_vehiclePoolPtr = nullptr;
+static GetPoolObjFn         g_getVehicle = nullptr;
+static CreateCarForScriptFn g_createCarForScript = nullptr;
 static PedNewFn             g_civPedNew = nullptr;
 static PedCtorFn            g_civPedCtor = nullptr;
 static PopAddPedFn          g_popAddPed = nullptr;
@@ -2740,6 +2746,139 @@ static void SetupCallbacks() {
         g_state.editingExistingActor = false;
         g_state.actorView = ActorView::Home;
     };
+
+    // Vehicle callbacks (KENDARAAN: MOTOR, MOBIL, PESAWAT, PERAHU)
+    g_callbacks.onVehicleSelectCategory = [](VehicleCategory cat) {
+        g_state.vehicleCategory = cat;
+        g_state.vehicleView = VehicleView::Catalog;
+    };
+
+    g_callbacks.onSpawnVehicle = [](int32_t modelId, const char* name, VehicleCategory cat) {
+        if (!g_state.hasVehicleCreate) {
+            g_state.vehicleStatus = "Simbol kendaraan tidak tersedia.";
+            return;
+        }
+        PlacedVehicle v {};
+        v.id = g_state.nextVehicleId++;
+        v.modelId = modelId;
+        v.name = name ? name : "Kendaraan";
+        v.category = cat;
+        v.pos = g_state.playerPos;
+        v.pos.x += 4.5f;
+        v.pos.z += 0.6f;
+        v.rot = Vec3 { 0.0f, 0.0f, 0.0f };
+        g_state.vehicles.push_back(v);
+        g_state.draftVehicle = v;
+        g_state.originalEditVehicle = v;
+        g_state.editingExistingVehicle = false;
+        g_state.vehicleView = VehicleView::Transform;
+        g_state.vehicleStatus = "Spawning " + v.name + "...";
+        EnqueueVehicleCmd({ VehicleCmdType::Spawn, v.id, v });
+    };
+
+    g_callbacks.onEditVehicle = [](uint64_t vehicleId) {
+        for (const PlacedVehicle& v : g_state.vehicles) {
+            if (v.id == vehicleId) {
+                g_state.draftVehicle = v;
+                g_state.originalEditVehicle = v;
+                g_state.editingExistingVehicle = true;
+                g_state.vehicleView = VehicleView::Transform;
+                g_state.vehicleStatus = "Edit: " + v.name;
+                return;
+            }
+        }
+    };
+
+    g_callbacks.onDuplicateVehicle = [](uint64_t vehicleId) {
+        for (const PlacedVehicle& orig : g_state.vehicles) {
+            if (orig.id == vehicleId) {
+                PlacedVehicle copy = orig;
+                copy.id = g_state.nextVehicleId++;
+                copy.pos.x += 3.5f;
+                g_state.vehicles.push_back(copy);
+                g_state.draftVehicle = copy;
+                g_state.originalEditVehicle = copy;
+                g_state.editingExistingVehicle = false;
+                g_state.vehicleView = VehicleView::Transform;
+                g_state.vehicleStatus = "Salin: " + copy.name;
+                EnqueueVehicleCmd({ VehicleCmdType::Spawn, copy.id, copy });
+                return;
+            }
+        }
+    };
+
+    g_callbacks.onDeleteVehicle = [](uint64_t vehicleId) {
+        auto it = std::find_if(g_state.vehicles.begin(), g_state.vehicles.end(),
+                               [vehicleId](const PlacedVehicle& v) { return v.id == vehicleId; });
+        if (it != g_state.vehicles.end()) {
+            g_state.vehicleStatus = "Dihapus: " + it->name;
+            g_state.vehicles.erase(it);
+        }
+        EnqueueVehicleCmd({ VehicleCmdType::Despawn, vehicleId, {} });
+        if (g_state.vehicleView == VehicleView::Transform && g_state.draftVehicle.id == vehicleId) {
+            g_state.vehicleView = VehicleView::Home;
+            g_state.editingExistingVehicle = false;
+        }
+    };
+
+    g_callbacks.onVehicleTransformChanged = []() {
+        for (PlacedVehicle& v : g_state.vehicles) {
+            if (v.id == g_state.draftVehicle.id) {
+                v = g_state.draftVehicle;
+                break;
+            }
+        }
+        EnqueueVehicleCmd({ VehicleCmdType::Transform, g_state.draftVehicle.id, g_state.draftVehicle });
+    };
+
+    g_callbacks.onVehicleUsePlayerPos = []() {
+        g_state.draftVehicle.pos = g_state.playerPos;
+        g_state.draftVehicle.pos.x += 4.0f;
+        g_state.draftVehicle.pos.z += 0.6f;
+        for (PlacedVehicle& v : g_state.vehicles) {
+            if (v.id == g_state.draftVehicle.id) {
+                v = g_state.draftVehicle;
+                break;
+            }
+        }
+        EnqueueVehicleCmd({ VehicleCmdType::Transform, g_state.draftVehicle.id, g_state.draftVehicle });
+        g_state.vehicleStatus = "Kendaraan dipindah ke dekat player.";
+    };
+
+    g_callbacks.onVehicleSave = []() {
+        for (PlacedVehicle& v : g_state.vehicles) {
+            if (v.id == g_state.draftVehicle.id) {
+                v = g_state.draftVehicle;
+                break;
+            }
+        }
+        EnqueueVehicleCmd({ VehicleCmdType::Transform, g_state.draftVehicle.id, g_state.draftVehicle });
+        g_state.vehicleStatus = "Tersimpan: " + g_state.draftVehicle.name;
+        g_state.editingExistingVehicle = false;
+        g_state.vehicleView = VehicleView::Home;
+    };
+
+    g_callbacks.onVehicleCancel = []() {
+        if (g_state.editingExistingVehicle) {
+            for (PlacedVehicle& v : g_state.vehicles) {
+                if (v.id == g_state.originalEditVehicle.id) {
+                    v = g_state.originalEditVehicle;
+                    break;
+                }
+            }
+            EnqueueVehicleCmd({ VehicleCmdType::Transform, g_state.originalEditVehicle.id, g_state.originalEditVehicle });
+            g_state.vehicleStatus = "Perubahan kendaraan dibatalkan.";
+        } else {
+            const uint64_t id = g_state.draftVehicle.id;
+            auto it = std::find_if(g_state.vehicles.begin(), g_state.vehicles.end(),
+                                   [id](const PlacedVehicle& v) { return v.id == id; });
+            if (it != g_state.vehicles.end()) g_state.vehicles.erase(it);
+            EnqueueVehicleCmd({ VehicleCmdType::Despawn, id, {} });
+            g_state.vehicleStatus = "Spawn kendaraan dibatalkan.";
+        }
+        g_state.editingExistingVehicle = false;
+        g_state.vehicleView = VehicleView::Home;
+    };
 }
 
 #if DAMZ_HAS_IMGUI
@@ -2811,10 +2950,12 @@ static void HookedGameProcess() {
     RefreshRegisteredCatalogsOnGameThread();
     ProcessMapCommandsOnGameThread();
     ProcessActorCommandsOnGameThread();
+    ProcessVehicleCommandsOnGameThread();
     if (g_findPlayerCoors) {
         const Vec3 pp = g_findPlayerCoors(-1);
         MaintainActiveMapObjectsOnGameThread(pp, now);
         MaintainActiveActorsOnGameThread(pp, now);
+        MaintainActiveVehiclesOnGameThread(pp, now);
         PinActiveActorHeadingsEveryFrame();
     }
     if (g_findPlayerPed) {
@@ -3088,6 +3229,9 @@ ON_MOD_LOAD() {
         // Actor / Ped / Anim symbols (v0.7.0)
         g_pedPoolPtr        = reinterpret_cast<RawPool**>(aml->GetSym(gameLib, "_ZN6CPools11ms_pPedPoolE"));
         g_getPed            = reinterpret_cast<GetPoolObjFn>(aml->GetSym(gameLib, "_ZN6CPools6GetPedEi"));
+        g_vehiclePoolPtr    = reinterpret_cast<RawPool**>(aml->GetSym(gameLib, "_ZN6CPools15ms_pVehiclePoolE"));
+        g_getVehicle        = reinterpret_cast<GetPoolObjFn>(aml->GetSym(gameLib, "_ZN6CPools10GetVehicleEi"));
+        g_createCarForScript = reinterpret_cast<CreateCarForScriptFn>(aml->GetSym(gameLib, "_ZN8CCarCtrl18CreateCarForScriptEi7CVectorh"));
         g_civPedNew         = reinterpret_cast<PedNewFn>(aml->GetSym(gameLib, "_ZN12CCivilianPednwEm"));
         if (!g_civPedNew) {
             g_civPedNew     = reinterpret_cast<PedNewFn>(aml->GetSym(gameLib, "_ZN12CCivilianPednwEj"));
@@ -3156,6 +3300,27 @@ ON_MOD_LOAD() {
         actorDeps.blendAnim = g_blendAnim;
         actorDeps.removeAllAnims = g_removeAllAnims;
         InitActorSystem(actorDeps);
+
+        VehicleEngineDeps vehDeps {};
+        vehDeps.state = &g_state;
+        vehDeps.stateMutex = &g_stateMutex;
+        vehDeps.writeLog = WriteLog;
+        vehDeps.nowMs = NowMs;
+        vehDeps.applyEntityTransform = ApplyEntityTransformOnGameThread;
+        vehDeps.modelInfoPtrs = g_modelInfoPtrs;
+        vehDeps.vehiclePoolPtrAddr = g_vehiclePoolPtr;
+        vehDeps.getVehicle = g_getVehicle;
+        vehDeps.createCarForScript = g_createCarForScript;
+        vehDeps.worldRemove = g_worldRemove;
+        vehDeps.requestModel = g_requestModel;
+        vehDeps.loadRequested = g_loadRequested;
+        vehDeps.hasModelLoaded = g_hasModelLoaded;
+        InitVehicleSystem(vehDeps);
+        g_state.hasVehicleCreate = HasVehicleCreator();
+        WriteLog("VehicleSymbols: vehPool=%p getVeh=%p createCar=%p",
+                 reinterpret_cast<void*>(g_vehiclePoolPtr),
+                 reinterpret_cast<void*>(g_getVehicle),
+                 reinterpret_cast<void*>(g_createCarForScript));
 
         g_state.hasPedCreate = HasPedCreator();
         g_state.hasAnimApi   = (g_getAnimBlock != nullptr && g_getAnim != nullptr && (g_addAnim != nullptr || g_blendAnim != nullptr));
