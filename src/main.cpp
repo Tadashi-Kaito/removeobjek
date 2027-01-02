@@ -1531,11 +1531,28 @@ static bool SaveMapEntitiesIntoMapsJson(const std::string& dataRoot) {
     return true;
 }
 
+
+static void SyncMapEntityCounts() {
+    g_state.mapActorCounts.clear();
+    g_state.mapVehicleCounts.clear();
+    for (const auto& kv : g_mapActors) {
+        if (kv.first != 0) g_state.mapActorCounts[kv.first] = static_cast<uint32_t>(kv.second.size());
+    }
+    for (const auto& kv : g_mapVehicles) {
+        if (kv.first != 0) g_state.mapVehicleCounts[kv.first] = static_cast<uint32_t>(kv.second.size());
+    }
+    if (g_state.activeMapId != 0) {
+        g_state.mapActorCounts[g_state.activeMapId] = static_cast<uint32_t>(g_state.actors.size());
+        g_state.mapVehicleCounts[g_state.activeMapId] = static_cast<uint32_t>(g_state.vehicles.size());
+    }
+}
+
 static bool SaveAllIntoMapsJson(const std::string& dataRoot, std::string* outErr = nullptr) {
     if (g_state.activeMapId != 0) {
         g_mapActors[g_state.activeMapId] = g_state.actors;
         g_mapVehicles[g_state.activeMapId] = g_state.vehicles;
     }
+    SyncMapEntityCounts();
     const bool ok = SaveMapsAtomic(dataRoot, g_state.maps, g_state.rules, outErr);
     if (ok) {
         SaveMapEntitiesIntoMapsJson(dataRoot);
@@ -1662,6 +1679,7 @@ static void LoadMapEntitiesFromMapsJson(const std::string& dataRoot) {
             }
         }
     }
+    SyncMapEntityCounts();
 }
 
 static void DespawnCurrentActorsAndVehicles() {

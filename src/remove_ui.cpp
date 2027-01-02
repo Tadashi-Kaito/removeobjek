@@ -498,9 +498,15 @@ static void DrawMapTab(RemoveState& state, const RemoveUiCallbacks& cb, float s)
                 ImGui::PushID(static_cast<int>(m.id));
                 const float delW = 62.0f * s;
                 const float rowW = std::max(80.0f, ImGui::GetContentRegionAvail().x - delW - spacing);
-                char rowLabel[128];
-                std::snprintf(rowLabel, sizeof(rowLabel), "%s  (%zu objek)##open_map",
-                              m.name.c_str(), m.objects.size());
+                uint32_t actCnt = 0;
+                uint32_t vehCnt = 0;
+                auto itAc = state.mapActorCounts.find(m.id);
+                if (itAc != state.mapActorCounts.end()) actCnt = itAc->second;
+                auto itVc = state.mapVehicleCounts.find(m.id);
+                if (itVc != state.mapVehicleCounts.end()) vehCnt = itVc->second;
+                char rowLabel[192];
+                std::snprintf(rowLabel, sizeof(rowLabel), "%s  (%zu obj | %u akt | %u kend.)##open_map",
+                              m.name.c_str(), m.objects.size(), actCnt, vehCnt);
                 if (ImGui::Button(rowLabel, ImVec2(rowW, 38.0f * s)) && ScrollClickAllowed() && cb.onOpenMap) {
                     cb.onOpenMap(m.id);
                 }

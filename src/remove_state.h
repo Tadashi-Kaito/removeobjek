@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace damz::rmobj {
@@ -321,6 +322,8 @@ struct RemoveState {
     PlacedVehicle originalEditVehicle {};
     std::string vehicleStatus = "Siap spawn kendaraan.";
     bool hasVehicleCreate = false;
+    std::unordered_map<uint64_t, uint32_t> mapActorCounts;
+    std::unordered_map<uint64_t, uint32_t> mapVehicleCounts;
 
     // Remove input form (simple ID-based workflow + on-screen numpad)
     int32_t inputModelId = 1226;
