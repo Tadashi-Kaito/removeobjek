@@ -93,7 +93,8 @@ static void* GetVehicleModelRwObject(int32_t modelId, void** outModelInfo, uint8
         using GetModelTypeFn = uint8_t (*)(void*);
         void** vtable = *reinterpret_cast<void***>(info);
         if (vtable && reinterpret_cast<uintptr_t>(vtable) > 0x10000) {
-            GetModelTypeFn fn = reinterpret_cast<GetModelTypeFn>(vtable[4]);
+            // Android 2.10 CBaseModelInfo::GetModelType is virtual slot 5.
+            GetModelTypeFn fn = reinterpret_cast<GetModelTypeFn>(vtable[5]);
             if (fn && reinterpret_cast<uintptr_t>(fn) > 0x10000) {
                 *outModelType = fn(info);
             }
