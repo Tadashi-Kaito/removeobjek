@@ -1296,6 +1296,408 @@ static uint64_t GetRuleMapIdLocked(uint64_t ruleId) {
     return (it != g_ruleMapIds.end()) ? it->second : 0;
 }
 
+// ============================================================
+// Per-map Actors & Vehicles stored directly inside maps.json
+// ============================================================
+static std::unordered_map<uint64_t, std::vector<PlacedActor>> g_mapActors;
+static std::unordered_map<uint64_t, std::vector<PlacedVehicle>> g_mapVehicles;
+
+static std::string EscapeJsonLocal(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (char c : in) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"':  out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:   out += c; break;
+        }
+    }
+    return out;
+}
+
+static size_t FindMatchingBraceLocal(const std::string& s, size_t openPos, char openCh, char closeCh) {
+    int depth = 0;
+    bool inStr = false;
+    bool esc = false;
+    for (size_t i = openPos; i < s.size(); ++i) {
+        const char c = s[i];
+        if (inStr) {
+            if (esc) esc = false;
+            else if (c == '\\') esc = true;
+            else if (c == '"') inStr = false;
+            continue;
+        }
+        if (c == '"') { inStr = true; continue; }
+        if (c == openCh) ++depth;
+        else if (c == closeCh) {
+            --depth;
+            if (depth == 0) return i;
+        }
+    }
+    return std::string::npos;
+}
+
+static bool ExtractNumLocal(const std::string& obj, const char* key, double& outVal) {
+    const std::string needle = std::string("\"") + key + "\"";
+    const size_t k = obj.find(needle);
+    if (k == std::string::npos) return false;
+    size_t p = obj.find(':', k + needle.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < obj.size() && (obj[p] == ' ' || obj[p] == '\t' || obj[p] == '\r' || obj[p] == '\n')) ++p;
+    char* endPtr = nullptr;
+    const double v = std::strtod(obj.c_str() + p, &endPtr);
+    if (endPtr == obj.c_str() + p) return false;
+    outVal = v;
+    return true;
+}
+
+static bool ExtractBoolLocal(const std::string& obj, const char* key, bool& outVal) {
+    const std::string needle = std::string("\"") + key + "\"";
+    const size_t k = obj.find(needle);
+    if (k == std::string::npos) return false;
+    size_t p = obj.find(':', k + needle.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < obj.size() && (obj[p] == ' ' || obj[p] == '\t' || obj[p] == '\r' || obj[p] == '\n')) ++p;
+    if (obj.compare(p, 4, "true") == 0) { outVal = true; return true; }
+    if (obj.compare(p, 5, "false") == 0) { outVal = false; return true; }
+    return false;
+}
+
+static bool ExtractStrLocal(const std::string& obj, const char* key, std::string& outVal) {
+    const std::string needle = std::string("\"") + key + "\"";
+    const size_t k = obj.find(needle);
+    if (k == std::string::npos) return false;
+    size_t p = obj.find(':', k + needle.size());
+    if (p == std::string::npos) return false;
+    p = obj.find('"', p + 1);
+    if (p == std::string::npos) return false;
+    ++p;
+    std::string res;
+    bool esc = false;
+    for (; p < obj.size(); ++p) {
+        const char c = obj[p];
+        if (esc) {
+            switch (c) {
+                case 'n': res += '\n'; break;
+                case 'r': res += '\r'; break;
+                case 't': res += '\t'; break;
+                default:  res += c; break;
+            }
+            esc = false;
+        } else if (c == '\\') {
+            esc = true;
+        } else if (c == '"') {
+            outVal = std::move(res);
+            return true;
+        } else {
+            res += c;
+        }
+    }
+    return false;
+}
+
+static std::string BuildMapEntitiesJsonBlock() {
+    std::string out;
+    out.reserve(4096);
+    out += "  \"map_entities\": {\n";
+
+    std::vector<uint64_t> ids;
+    for (const auto& kv : g_mapActors) {
+        if (kv.first != 0 && !kv.second.empty()) ids.push_back(kv.first);
+    }
+    for (const auto& kv : g_mapVehicles) {
+        if (kv.first != 0 && !kv.second.empty()) {
+            if (std::find(ids.begin(), ids.end(), kv.first) == ids.end()) {
+                ids.push_back(kv.first);
+            }
+        }
+    }
+    std::sort(ids.begin(), ids.end());
+
+    char numBuf[128];
+    for (size_t mi = 0; mi < ids.size(); ++mi) {
+        const uint64_t mid = ids[mi];
+        out += "    \"" + std::to_string(mid) + "\": {\n";
+
+        out += "      \"actors\": [\n";
+        auto ait = g_mapActors.find(mid);
+        if (ait != g_mapActors.end()) {
+            const auto& vec = ait->second;
+            for (size_t i = 0; i < vec.size(); ++i) {
+                const PlacedActor& a = vec[i];
+                out += "        {\n";
+                std::snprintf(numBuf, sizeof(numBuf), "          \"id\": %llu,\n          \"model_id\": %d,\n          \"gender\": %d,\n",
+                              static_cast<unsigned long long>(a.id),
+                              static_cast<int>(a.modelId),
+                              static_cast<int>(a.gender));
+                out += numBuf;
+                out += "          \"name\": \"" + EscapeJsonLocal(a.name) + "\",\n";
+                out += "          \"special_name\": \"" + EscapeJsonLocal(a.specialName) + "\",\n";
+                std::snprintf(numBuf, sizeof(numBuf),
+                              "          \"x\": %.4f, \"y\": %.4f, \"z\": %.4f,\n"
+                              "          \"rx\": %.3f, \"ry\": %.3f, \"rz\": %.3f,\n",
+                              a.pos.x, a.pos.y, a.pos.z, a.rot.x, a.rot.y, a.rot.z);
+                out += numBuf;
+                out += "          \"anim_block\": \"" + EscapeJsonLocal(a.animBlock) + "\",\n";
+                out += "          \"anim_name\": \"" + EscapeJsonLocal(a.animName) + "\",\n";
+                out += "          \"anim_label\": \"" + EscapeJsonLocal(a.animLabel) + "\",\n";
+                out += std::string("          \"anim_loop\": ") + (a.animLoop ? "true" : "false") + ",\n";
+                std::snprintf(numBuf, sizeof(numBuf), "          \"held_model_id\": %d,\n          \"held_hand\": %d,\n",
+                              static_cast<int>(a.heldModelId), static_cast<int>(a.heldHand));
+                out += numBuf;
+                out += "          \"held_name\": \"" + EscapeJsonLocal(a.heldName) + "\",\n";
+                std::snprintf(numBuf, sizeof(numBuf),
+                              "          \"hx\": %.4f, \"hy\": %.4f, \"hz\": %.4f,\n"
+                              "          \"hrx\": %.3f, \"hry\": %.3f, \"hrz\": %.3f\n",
+                              a.heldOffset.x, a.heldOffset.y, a.heldOffset.z,
+                              a.heldRot.x, a.heldRot.y, a.heldRot.z);
+                out += numBuf;
+                out += (i + 1 < vec.size()) ? "        },\n" : "        }\n";
+            }
+        }
+        out += "      ],\n";
+
+        out += "      \"vehicles\": [\n";
+        auto vit = g_mapVehicles.find(mid);
+        if (vit != g_mapVehicles.end()) {
+            const auto& vec = vit->second;
+            for (size_t i = 0; i < vec.size(); ++i) {
+                const PlacedVehicle& v = vec[i];
+                out += "        {\n";
+                std::snprintf(numBuf, sizeof(numBuf), "          \"id\": %llu,\n          \"model_id\": %d,\n          \"category\": %d,\n",
+                              static_cast<unsigned long long>(v.id),
+                              static_cast<int>(v.modelId),
+                              static_cast<int>(v.category));
+                out += numBuf;
+                out += "          \"name\": \"" + EscapeJsonLocal(v.name) + "\",\n";
+                std::snprintf(numBuf, sizeof(numBuf),
+                              "          \"x\": %.4f, \"y\": %.4f, \"z\": %.4f,\n"
+                              "          \"rx\": %.3f, \"ry\": %.3f, \"rz\": %.3f\n",
+                              v.pos.x, v.pos.y, v.pos.z, v.rot.x, v.rot.y, v.rot.z);
+                out += numBuf;
+                out += (i + 1 < vec.size()) ? "        },\n" : "        }\n";
+            }
+        }
+        out += "      ]\n";
+        out += (mi + 1 < ids.size()) ? "    },\n" : "    }\n";
+    }
+    out += "  }\n";
+    return out;
+}
+
+static bool SaveMapEntitiesIntoMapsJson(const std::string& dataRoot) {
+    if (dataRoot.empty()) return false;
+    const std::string path = MakeMapsJsonPath(dataRoot);
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return false;
+    std::string content;
+    char buf[4096];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) content.append(buf, n);
+    std::fclose(f);
+
+    const size_t existingKey = content.find("\"map_entities\"");
+    if (existingKey != std::string::npos) {
+        size_t commaPos = content.rfind(',', existingKey);
+        const size_t braceOpen = content.find('{', existingKey);
+        if (braceOpen != std::string::npos) {
+            const size_t braceClose = FindMatchingBraceLocal(content, braceOpen, '{', '}');
+            if (braceClose != std::string::npos) {
+                const size_t startErase = (commaPos != std::string::npos) ? commaPos : existingKey;
+                content.erase(startErase, braceClose - startErase + 1);
+            }
+        }
+    }
+
+    const size_t lastBrace = content.rfind('}');
+    if (lastBrace == std::string::npos) return false;
+
+    const std::string block = BuildMapEntitiesJsonBlock();
+    std::string updated = content.substr(0, lastBrace);
+    while (!updated.empty() && (updated.back() == ' ' || updated.back() == '\t' || updated.back() == '\n' || updated.back() == '\r')) {
+        updated.pop_back();
+    }
+    updated += ",\n" + block + "}\n";
+
+    FILE* fw = std::fopen(path.c_str(), "w");
+    if (!fw) return false;
+    std::fwrite(updated.data(), 1, updated.size(), fw);
+    std::fclose(fw);
+    return true;
+}
+
+static bool SaveAllIntoMapsJson(const std::string& dataRoot, std::string* outErr = nullptr) {
+    if (g_state.activeMapId != 0) {
+        g_mapActors[g_state.activeMapId] = g_state.actors;
+        g_mapVehicles[g_state.activeMapId] = g_state.vehicles;
+    }
+    const bool ok = SaveMapsAtomic(dataRoot, g_state.maps, g_state.rules, outErr);
+    if (ok) {
+        SaveMapEntitiesIntoMapsJson(dataRoot);
+    }
+    return ok;
+}
+
+static void LoadMapEntitiesFromMapsJson(const std::string& dataRoot) {
+    g_mapActors.clear();
+    g_mapVehicles.clear();
+    if (dataRoot.empty()) return;
+    const std::string path = MakeMapsJsonPath(dataRoot);
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return;
+    std::string content;
+    char buf[4096];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) content.append(buf, n);
+    std::fclose(f);
+
+    const size_t rootKey = content.find("\"map_entities\"");
+    if (rootKey == std::string::npos) return;
+    const size_t rootOpen = content.find('{', rootKey);
+    if (rootOpen == std::string::npos) return;
+    const size_t rootClose = FindMatchingBraceLocal(content, rootOpen, '{', '}');
+    if (rootClose == std::string::npos) return;
+
+    size_t cur = rootOpen + 1;
+    while (cur < rootClose) {
+        const size_t q1 = content.find('"', cur);
+        if (q1 == std::string::npos || q1 >= rootClose) break;
+        const size_t q2 = content.find('"', q1 + 1);
+        if (q2 == std::string::npos || q2 >= rootClose) break;
+        const std::string idStr = content.substr(q1 + 1, q2 - q1 - 1);
+        const uint64_t mid = static_cast<uint64_t>(std::strtoull(idStr.c_str(), nullptr, 10));
+        const size_t mOpen = content.find('{', q2 + 1);
+        if (mOpen == std::string::npos || mOpen >= rootClose) break;
+        const size_t mClose = FindMatchingBraceLocal(content, mOpen, '{', '}');
+        if (mClose == std::string::npos || mClose > rootClose) break;
+        cur = mClose + 1;
+        if (mid == 0) continue;
+
+        const std::string mapObj = content.substr(mOpen, mClose - mOpen + 1);
+
+        const size_t ak = mapObj.find("\"actors\"");
+        if (ak != std::string::npos) {
+            const size_t ao = mapObj.find('[', ak);
+            if (ao != std::string::npos) {
+                const size_t ac = FindMatchingBraceLocal(mapObj, ao, '[', ']');
+                if (ac != std::string::npos) {
+                    size_t p = ao + 1;
+                    while (p < ac) {
+                        const size_t eo = mapObj.find('{', p);
+                        if (eo == std::string::npos || eo >= ac) break;
+                        const size_t ec = FindMatchingBraceLocal(mapObj, eo, '{', '}');
+                        if (ec == std::string::npos || ec > ac) break;
+                        p = ec + 1;
+                        const std::string eobj = mapObj.substr(eo, ec - eo + 1);
+                        PlacedActor a {};
+                        double nv = 0.0;
+                        if (ExtractNumLocal(eobj, "id", nv) && nv > 0.0) a.id = static_cast<uint64_t>(nv);
+                        else a.id = g_state.nextActorId++;
+                        if (a.id >= g_state.nextActorId) g_state.nextActorId = a.id + 1;
+                        if (ExtractNumLocal(eobj, "model_id", nv)) a.modelId = static_cast<int32_t>(nv);
+                        if (ExtractNumLocal(eobj, "gender", nv)) a.gender = static_cast<ActorGender>(static_cast<int>(nv));
+                        ExtractStrLocal(eobj, "name", a.name);
+                        ExtractStrLocal(eobj, "special_name", a.specialName);
+                        if (ExtractNumLocal(eobj, "x", nv)) a.pos.x = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "y", nv)) a.pos.y = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "z", nv)) a.pos.z = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "rx", nv)) a.rot.x = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "ry", nv)) a.rot.y = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "rz", nv)) a.rot.z = static_cast<float>(nv);
+                        ExtractStrLocal(eobj, "anim_block", a.animBlock);
+                        ExtractStrLocal(eobj, "anim_name", a.animName);
+                        ExtractStrLocal(eobj, "anim_label", a.animLabel);
+                        ExtractBoolLocal(eobj, "anim_loop", a.animLoop);
+                        if (ExtractNumLocal(eobj, "held_model_id", nv)) a.heldModelId = static_cast<int32_t>(nv);
+                        if (ExtractNumLocal(eobj, "held_hand", nv)) a.heldHand = static_cast<int8_t>(nv);
+                        ExtractStrLocal(eobj, "held_name", a.heldName);
+                        if (ExtractNumLocal(eobj, "hx", nv)) a.heldOffset.x = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "hy", nv)) a.heldOffset.y = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "hz", nv)) a.heldOffset.z = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "hrx", nv)) a.heldRot.x = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "hry", nv)) a.heldRot.y = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "hrz", nv)) a.heldRot.z = static_cast<float>(nv);
+                        g_mapActors[mid].push_back(std::move(a));
+                    }
+                }
+            }
+        }
+
+        const size_t vk = mapObj.find("\"vehicles\"");
+        if (vk != std::string::npos) {
+            const size_t vo = mapObj.find('[', vk);
+            if (vo != std::string::npos) {
+                const size_t vc = FindMatchingBraceLocal(mapObj, vo, '[', ']');
+                if (vc != std::string::npos) {
+                    size_t p = vo + 1;
+                    while (p < vc) {
+                        const size_t eo = mapObj.find('{', p);
+                        if (eo == std::string::npos || eo >= vc) break;
+                        const size_t ec = FindMatchingBraceLocal(mapObj, eo, '{', '}');
+                        if (ec == std::string::npos || ec > vc) break;
+                        p = ec + 1;
+                        const std::string eobj = mapObj.substr(eo, ec - eo + 1);
+                        PlacedVehicle v {};
+                        double nv = 0.0;
+                        if (ExtractNumLocal(eobj, "id", nv) && nv > 0.0) v.id = static_cast<uint64_t>(nv);
+                        else v.id = g_state.nextVehicleId++;
+                        if (v.id >= g_state.nextVehicleId) g_state.nextVehicleId = v.id + 1;
+                        if (ExtractNumLocal(eobj, "model_id", nv)) v.modelId = static_cast<int32_t>(nv);
+                        if (ExtractNumLocal(eobj, "category", nv)) v.category = static_cast<VehicleCategory>(static_cast<int>(nv));
+                        ExtractStrLocal(eobj, "name", v.name);
+                        if (ExtractNumLocal(eobj, "x", nv)) v.pos.x = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "y", nv)) v.pos.y = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "z", nv)) v.pos.z = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "rx", nv)) v.rot.x = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "ry", nv)) v.rot.y = static_cast<float>(nv);
+                        if (ExtractNumLocal(eobj, "rz", nv)) v.rot.z = static_cast<float>(nv);
+                        g_mapVehicles[mid].push_back(std::move(v));
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void DespawnCurrentActorsAndVehicles() {
+    for (const PlacedActor& a : g_state.actors) {
+        EnqueueActorCmd({ ActorCmdType::Despawn, a.id, {} });
+    }
+    for (const PlacedVehicle& v : g_state.vehicles) {
+        EnqueueVehicleCmd({ VehicleCmdType::Despawn, v.id, {} });
+    }
+    g_state.actors.clear();
+    g_state.vehicles.clear();
+    g_state.editingExistingActor = false;
+    g_state.editingExistingVehicle = false;
+    g_state.actorView = ActorView::Home;
+    g_state.vehicleView = VehicleView::Home;
+}
+
+static void SpawnActorsAndVehiclesForMap(uint64_t mapId) {
+    auto ait = g_mapActors.find(mapId);
+    if (ait != g_mapActors.end()) {
+        g_state.actors = ait->second;
+        for (const PlacedActor& a : g_state.actors) {
+            EnqueueActorCmd({ ActorCmdType::Spawn, a.id, a });
+        }
+    }
+    auto vit = g_mapVehicles.find(mapId);
+    if (vit != g_mapVehicles.end()) {
+        g_state.vehicles = vit->second;
+        for (const PlacedVehicle& v : g_state.vehicles) {
+            EnqueueVehicleCmd({ VehicleCmdType::Spawn, v.id, v });
+        }
+    }
+}
+
+
+
 static void ApplyAllRulesOnGameThread(bool manualTrigger) {
     if (!g_worldRemove) {
         if (manualTrigger) {
@@ -1912,7 +2314,7 @@ static void SetupCallbacks() {
         SaveRuleMapIds(g_state.dataRoot);
 
         std::string err;
-        if (SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, &err)) {
+        if (SaveAllIntoMapsJson(g_state.dataRoot, &err)) {
             for (const MapProject& m : g_state.maps) {
                 if (m.id == g_state.activeMapId) {
                     SaveMapFileAtomic(g_state.dataRoot, m, g_state.rules, nullptr);
@@ -1986,6 +2388,7 @@ static void SetupCallbacks() {
         if (LoadMapsFromJson(g_state.dataRoot, g_state.maps, g_state.rules,
                              &g_state.nextMapId, &g_state.nextPlacedObjId, &g_state.nextRuleId, &err)) {
             LoadRuleMapIds(g_state.dataRoot);
+            LoadMapEntitiesFromMapsJson(g_state.dataRoot);
             g_state.lastStatus = "Reload sukses (" + std::to_string(g_state.maps.size()) + " map, " +
                                  std::to_string(g_state.rules.size()) + " rule)";
             g_pendingApplyAll.store(true, std::memory_order_relaxed);
@@ -2072,20 +2475,31 @@ static void SetupCallbacks() {
         while (!entered.empty() && entered.back() == ' ') entered.pop_back();
         m.name = entered.empty() ? ("Map " + std::to_string(m.id)) : entered;
         g_state.newMapNameBuf[0] = '\0';
+        if (g_state.activeMapId != 0) {
+            g_mapActors[g_state.activeMapId] = g_state.actors;
+            g_mapVehicles[g_state.activeMapId] = g_state.vehicles;
+        }
+        DespawnCurrentActorsAndVehicles();
         g_state.maps.push_back(m);
         g_state.activeMapId = m.id;
         g_state.mapView = MapView::ActiveMap;
         g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
-        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
+        SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
         SaveMapFileAtomic(g_state.dataRoot, m, g_state.rules, nullptr);
         g_state.mapStatus = m.name + " dibuat (" + SanitizeMapFileName(m.name) + ".json).";
         WriteLog("Created map #%llu (%s).", static_cast<unsigned long long>(m.id), m.name.c_str());
     };
 
     g_callbacks.onOpenMap = [](uint64_t mapId) {
+        if (g_state.activeMapId != 0 && g_state.activeMapId != mapId) {
+            g_mapActors[g_state.activeMapId] = g_state.actors;
+            g_mapVehicles[g_state.activeMapId] = g_state.vehicles;
+        }
+        DespawnCurrentActorsAndVehicles();
         g_state.activeMapId = mapId;
         g_state.mapView = MapView::ActiveMap;
         EnqueueMapCmd({ MapCmdType::SpawnMap, 0, mapId, {} });
+        SpawnActorsAndVehiclesForMap(mapId);
         g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
         g_pendingApplyAll.store(true, std::memory_order_relaxed);
         g_state.mapStatus = "Map dibuka.";
@@ -2098,7 +2512,7 @@ static void SetupCallbacks() {
             return;
         }
         std::string err1, err2;
-        const bool ok1 = SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, &err1);
+        const bool ok1 = SaveAllIntoMapsJson(g_state.dataRoot, &err1);
         const bool ok2 = SaveMapFileAtomic(g_state.dataRoot, *active, g_state.rules, &err2);
         if (ok1 && ok2) {
             g_state.mapStatus = "Tersimpan: " + SanitizeMapFileName(active->name) + ".json (" +
@@ -2120,10 +2534,12 @@ static void SetupCallbacks() {
         EnqueueMapCmd({ MapCmdType::DespawnPreview, 0, 0, {} });
         g_state.editingExistingObj = false;
         g_state.hasPreviewAnchor = false;
+        SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
+        DespawnCurrentActorsAndVehicles();
         g_state.activeMapId = 0;
         g_state.mapView = MapView::Home;
         g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
-        g_state.mapStatus = "Map dilepas dari world. Objek asli dikembalikan.";
+        g_state.mapStatus = "Map dilepas. Objek, aktor & kendaraan dikembalikan.";
     };
 
     g_callbacks.onDeleteMap = [](uint64_t mapId) {
@@ -2140,14 +2556,17 @@ static void SetupCallbacks() {
                            [&](const MapProject& m) { return m.id == mapId; }),
             g_state.maps.end());
         if (g_state.activeMapId == mapId) {
+            DespawnCurrentActorsAndVehicles();
             g_state.activeMapId = 0;
             g_state.mapView = MapView::Home;
             g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
         }
+        g_mapActors.erase(mapId);
+        g_mapVehicles.erase(mapId);
         if (!deletedName.empty()) {
             DeleteMapFile(g_state.dataRoot, deletedName);
         }
-        SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
+        SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
         g_state.mapStatus = "Map dihapus.";
     };
 
@@ -2691,6 +3110,7 @@ static void SetupCallbacks() {
         if (it != g_state.actors.end()) {
             g_state.actors.erase(it);
             EnqueueActorCmd({ ActorCmdType::Despawn, actorId, {} });
+            if (g_state.activeMapId != 0) SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
             g_state.actorStatus = "Aktor dihapus.";
             if (g_state.draftActor.id == actorId) {
                 g_state.actorView = ActorView::Home;
@@ -2799,6 +3219,7 @@ static void SetupCallbacks() {
         }
         g_state.actorView = ActorView::Home;
         g_state.editingExistingActor = false;
+        if (g_state.activeMapId != 0) SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
         g_state.actorStatus = "Aktor disimpan: " + g_state.draftActor.name;
     };
 
@@ -2891,6 +3312,7 @@ static void SetupCallbacks() {
             g_state.vehicleStatus = "Dihapus: " + it->name;
             g_state.vehicles.erase(it);
         }
+        if (g_state.activeMapId != 0) SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
         EnqueueVehicleCmd({ VehicleCmdType::Despawn, vehicleId, {} });
         if (g_state.vehicleView == VehicleView::Transform && g_state.draftVehicle.id == vehicleId) {
             g_state.vehicleView = VehicleView::Home;
@@ -2930,6 +3352,7 @@ static void SetupCallbacks() {
             }
         }
         EnqueueVehicleCmd({ VehicleCmdType::Transform, g_state.draftVehicle.id, g_state.draftVehicle });
+        if (g_state.activeMapId != 0) SaveAllIntoMapsJson(g_state.dataRoot, nullptr);
         g_state.vehicleStatus = "Tersimpan: " + g_state.draftVehicle.name;
         g_state.editingExistingVehicle = false;
         g_state.vehicleView = VehicleView::Home;
@@ -3251,6 +3674,7 @@ ON_MOD_LOAD() {
     const bool loaded = LoadMapsFromJson(g_state.dataRoot, g_state.maps, g_state.rules,
                                          &g_state.nextMapId, &g_state.nextPlacedObjId, &g_state.nextRuleId, &mapErr);
     LoadRuleMapIds(g_state.dataRoot);
+    LoadMapEntitiesFromMapsJson(g_state.dataRoot);
     const bool ideLoaded = LoadSampCatalogFromIde(g_state.dataRoot);
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
