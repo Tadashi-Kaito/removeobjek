@@ -1249,12 +1249,19 @@ static void ApplyAllRulesOnGameThread(bool manualTrigger) {
         return;
     }
     std::vector<RemoveRule> activeRules;
+    bool hasActiveMap = false;
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
-        for (const RemoveRule& r : g_state.rules) {
-            if (r.enabled && r.modelId > 0) activeRules.push_back(r);
+        hasActiveMap = (g_state.activeMapId != 0);
+        if (hasActiveMap) {
+            for (const RemoveRule& r : g_state.rules) {
+                if (r.enabled && r.modelId > 0) activeRules.push_back(r);
+            }
+        } else if (manualTrigger) {
+            g_state.lastStatus = "Pilih mapping terlebih dahulu agar hapus objek aktif.";
         }
     }
+    if (!hasActiveMap) return;
     if (activeRules.empty()) return;
 
     size_t newlyRemoved = 0;
@@ -2003,6 +2010,7 @@ static void SetupCallbacks() {
         g_state.maps.push_back(m);
         g_state.activeMapId = m.id;
         g_state.mapView = MapView::ActiveMap;
+        g_pendingApplyAll.store(true, std::memory_order_relaxed);
         SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         SaveMapFileAtomic(g_state.dataRoot, m, g_state.rules, nullptr);
         g_state.mapStatus = m.name + " dibuat (" + SanitizeMapFileName(m.name) + ".json).";
@@ -2013,6 +2021,7 @@ static void SetupCallbacks() {
         g_state.activeMapId = mapId;
         g_state.mapView = MapView::ActiveMap;
         EnqueueMapCmd({ MapCmdType::SpawnMap, 0, mapId, {} });
+        g_pendingApplyAll.store(true, std::memory_order_relaxed);
         g_state.mapStatus = "Map dibuka.";
     };
 
@@ -2047,7 +2056,8 @@ static void SetupCallbacks() {
         g_state.hasPreviewAnchor = false;
         g_state.activeMapId = 0;
         g_state.mapView = MapView::Home;
-        g_state.mapStatus = "Map dilepas dari world. Kembali ke daftar map.";
+        g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
+        g_state.mapStatus = "Map dilepas dari world. Objek asli dikembalikan.";
     };
 
     g_callbacks.onDeleteMap = [](uint64_t mapId) {
@@ -2066,6 +2076,7 @@ static void SetupCallbacks() {
         if (g_state.activeMapId == mapId) {
             g_state.activeMapId = 0;
             g_state.mapView = MapView::Home;
+            g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
         }
         if (!deletedName.empty()) {
             DeleteMapFile(g_state.dataRoot, deletedName);
