@@ -1240,6 +1240,62 @@ static void CollectNearbyWorldEntities(const Vec3& center, float radius, std::ve
     }
 }
 
+
+static std::unordered_map<uint64_t, uint64_t> g_ruleMapIds;
+
+static std::string MakeRuleMapIdsPath(const std::string& dataRoot) {
+    return dataRoot + "/rules_maps.txt";
+}
+
+static void SaveRuleMapIds(const std::string& dataRoot) {
+    if (dataRoot.empty()) return;
+    const std::string path = MakeRuleMapIdsPath(dataRoot);
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f) return;
+    for (const auto& kv : g_ruleMapIds) {
+        std::fprintf(f, "%llu=%llu\n",
+                     static_cast<unsigned long long>(kv.first),
+                     static_cast<unsigned long long>(kv.second));
+    }
+    std::fclose(f);
+}
+
+static void LoadRuleMapIds(const std::string& dataRoot) {
+    g_ruleMapIds.clear();
+    if (dataRoot.empty()) return;
+    const std::string path = MakeRuleMapIdsPath(dataRoot);
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (f) {
+        char line[128];
+        while (std::fgets(line, sizeof(line), f)) {
+            unsigned long long rid = 0, mid = 0;
+            if (std::sscanf(line, "%llu=%llu", &rid, &mid) == 2 && rid > 0) {
+                g_ruleMapIds[static_cast<uint64_t>(rid)] = static_cast<uint64_t>(mid);
+            }
+        }
+        std::fclose(f);
+    }
+    // Migrate legacy rules (no mapping owner saved yet) to the first existing map once
+    bool migrated = false;
+    const uint64_t defaultMapId = g_state.maps.empty() ? 0 : g_state.maps.front().id;
+    if (defaultMapId != 0) {
+        for (const RemoveRule& r : g_state.rules) {
+            if (g_ruleMapIds.find(r.id) == g_ruleMapIds.end()) {
+                g_ruleMapIds[r.id] = defaultMapId;
+                migrated = true;
+            }
+        }
+    }
+    if (migrated) {
+        SaveRuleMapIds(dataRoot);
+    }
+}
+
+static uint64_t GetRuleMapIdLocked(uint64_t ruleId) {
+    auto it = g_ruleMapIds.find(ruleId);
+    return (it != g_ruleMapIds.end()) ? it->second : 0;
+}
+
 static void ApplyAllRulesOnGameThread(bool manualTrigger) {
     if (!g_worldRemove) {
         if (manualTrigger) {
@@ -1255,7 +1311,9 @@ static void ApplyAllRulesOnGameThread(bool manualTrigger) {
         hasActiveMap = (g_state.activeMapId != 0);
         if (hasActiveMap) {
             for (const RemoveRule& r : g_state.rules) {
-                if (r.enabled && r.modelId > 0) activeRules.push_back(r);
+                if (r.enabled && r.modelId > 0 && GetRuleMapIdLocked(r.id) == g_state.activeMapId) {
+                    activeRules.push_back(r);
+                }
             }
         } else if (manualTrigger) {
             g_state.lastStatus = "Pilih mapping terlebih dahulu agar hapus objek aktif.";
@@ -1850,6 +1908,8 @@ static void SetupCallbacks() {
         r.label = g_state.inputLabel;
         r.enabled = true;
         g_state.rules.push_back(r);
+        g_ruleMapIds[r.id] = g_state.activeMapId;
+        SaveRuleMapIds(g_state.dataRoot);
 
         std::string err;
         if (SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, &err)) {
@@ -1894,6 +1954,8 @@ static void SetupCallbacks() {
             std::remove_if(g_state.rules.begin(), g_state.rules.end(),
                            [&](const RemoveRule& r) { return r.id == ruleId; }),
             g_state.rules.end());
+        g_ruleMapIds.erase(ruleId);
+        SaveRuleMapIds(g_state.dataRoot);
         SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         g_pendingRestoreRuleId.store(ruleId, std::memory_order_relaxed);
         g_state.lastStatus = "Rule dihapus.";
@@ -1923,6 +1985,7 @@ static void SetupCallbacks() {
         std::string err;
         if (LoadMapsFromJson(g_state.dataRoot, g_state.maps, g_state.rules,
                              &g_state.nextMapId, &g_state.nextPlacedObjId, &g_state.nextRuleId, &err)) {
+            LoadRuleMapIds(g_state.dataRoot);
             g_state.lastStatus = "Reload sukses (" + std::to_string(g_state.maps.size()) + " map, " +
                                  std::to_string(g_state.rules.size()) + " rule)";
             g_pendingApplyAll.store(true, std::memory_order_relaxed);
@@ -1933,6 +1996,8 @@ static void SetupCallbacks() {
 
     g_callbacks.onClearAll = []() {
         g_state.rules.clear();
+        g_ruleMapIds.clear();
+        SaveRuleMapIds(g_state.dataRoot);
         SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
         g_state.lastStatus = "Semua rule dihapus.";
@@ -2010,7 +2075,7 @@ static void SetupCallbacks() {
         g_state.maps.push_back(m);
         g_state.activeMapId = m.id;
         g_state.mapView = MapView::ActiveMap;
-        g_pendingApplyAll.store(true, std::memory_order_relaxed);
+        g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
         SaveMapsAtomic(g_state.dataRoot, g_state.maps, g_state.rules, nullptr);
         SaveMapFileAtomic(g_state.dataRoot, m, g_state.rules, nullptr);
         g_state.mapStatus = m.name + " dibuat (" + SanitizeMapFileName(m.name) + ".json).";
@@ -2021,6 +2086,7 @@ static void SetupCallbacks() {
         g_state.activeMapId = mapId;
         g_state.mapView = MapView::ActiveMap;
         EnqueueMapCmd({ MapCmdType::SpawnMap, 0, mapId, {} });
+        g_pendingRestoreRuleId.store(0xFFFFFFFFULL, std::memory_order_relaxed);
         g_pendingApplyAll.store(true, std::memory_order_relaxed);
         g_state.mapStatus = "Map dibuka.";
     };
@@ -3184,6 +3250,7 @@ ON_MOD_LOAD() {
     std::string mapErr;
     const bool loaded = LoadMapsFromJson(g_state.dataRoot, g_state.maps, g_state.rules,
                                          &g_state.nextMapId, &g_state.nextPlacedObjId, &g_state.nextRuleId, &mapErr);
+    LoadRuleMapIds(g_state.dataRoot);
     const bool ideLoaded = LoadSampCatalogFromIde(g_state.dataRoot);
     WriteLog("SAMP catalog ready: %zu entries (from SAMP.ide=%d).", GetSampCatalog().size(), ideLoaded ? 1 : 0);
     SetupCallbacks();
