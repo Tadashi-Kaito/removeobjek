@@ -1,6 +1,7 @@
 #include "remove_ui.h"
 #include "samp_catalog.h"
 #include "actor_catalog.h"
+#include "vehicle_catalog.h"
 
 #if DAMZ_HAS_IMGUI
 #include "imgui.h"
@@ -1718,6 +1719,217 @@ static void DrawActorTab(RemoveState& state, const RemoveUiCallbacks& cb, float 
     EndTouchScrollChild(s);
 }
 
+
+static void DrawVehicleTab(RemoveState& state, const RemoveUiCallbacks& cb, float s) {
+    const float btnAlpha = std::clamp(0.45f + state.uiOpacity * 0.55f, 0.35f, 1.0f);
+    BeginTouchScrollChild("##veh_scroll", ImGui::GetContentRegionAvail(), s);
+
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float spacingX = ImGui::GetStyle().ItemSpacing.x;
+
+    // Status bar
+    ImGui::TextColored(kMuted, "%s", state.vehicleStatus.c_str());
+    if (!state.hasVehicleCreate) {
+        ImGui::TextColored(kDanger, "Simbol kendaraan belum siap (cek log).");
+    }
+    ImGui::Spacing();
+
+    if (state.vehicleView == VehicleView::Home) {
+        ImGui::TextColored(kText, "KATEGORI KENDARAAN");
+        ImGui::Spacing();
+
+        const float halfW = (availW - spacingX) * 0.5f;
+        const float catH = 44.0f * s;
+
+        auto drawCatBtn = [&](const char* label, const char* id, VehicleCategory cat, const ImVec4& col) {
+            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(col, btnAlpha));
+            ImGui::PushStyleColor(ImGuiCol_Text, kText);
+            if (ImGui::Button((std::string(label) + "##" + id).c_str(), ImVec2(halfW, catH)) && ScrollClickAllowed()) {
+                state.vehicleCategory = cat;
+                state.vehicleView = VehicleView::Catalog;
+                if (cb.onVehicleSelectCategory) cb.onVehicleSelectCategory(cat);
+            }
+            ImGui::PopStyleColor(2);
+        };
+
+        drawCatBtn("MOTOR", "veh_cat_motor", VehicleCategory::Motor, ImVec4(0.18f, 0.44f, 0.68f, 1.0f));
+        ImGui::SameLine();
+        drawCatBtn("MOBIL", "veh_cat_mobil", VehicleCategory::Mobil, ImVec4(0.24f, 0.52f, 0.36f, 1.0f));
+
+        drawCatBtn("PESAWAT", "veh_cat_pesawat", VehicleCategory::Pesawat, ImVec4(0.46f, 0.34f, 0.68f, 1.0f));
+        ImGui::SameLine();
+        drawCatBtn("PERAHU", "veh_cat_perahu", VehicleCategory::Perahu, ImVec4(0.12f, 0.52f, 0.56f, 1.0f));
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::Text("Kendaraan Terpasang (%zu)", state.vehicles.size());
+        if (state.vehicles.empty()) {
+            ImGui::TextColored(kMuted, "Belum ada kendaraan di-spawn.");
+        } else {
+            for (const PlacedVehicle& v : state.vehicles) {
+                ImGui::PushID(static_cast<int>(v.id));
+                const float rowBtnW = 58.0f * s;
+                const float infoW = availW - rowBtnW * 2.0f - spacingX * 2.0f;
+                ImGui::BeginGroup();
+                ImGui::Text("%s (%d)", v.name.c_str(), static_cast<int>(v.modelId));
+                ImGui::TextColored(kMuted, "%s | %.1f, %.1f, %.1f",
+                                   GetVehicleCategoryLabel(v.category), v.pos.x, v.pos.y, v.pos.z);
+                ImGui::EndGroup();
+                ImGui::SameLine(ImGui::GetCursorPosX() + std::max(0.0f, infoW - ImGui::GetItemRectSize().x));
+
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kAccent, btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kText);
+                if (ImGui::Button("Edit", ImVec2(rowBtnW, 30.0f * s)) && ScrollClickAllowed() && cb.onEditVehicle) {
+                    cb.onEditVehicle(v.id);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kDanger, btnAlpha));
+                ImGui::PushStyleColor(ImGuiCol_Text, kText);
+                if (ImGui::Button("Hapus", ImVec2(rowBtnW, 30.0f * s)) && ScrollClickAllowed() && cb.onDeleteVehicle) {
+                    cb.onDeleteVehicle(v.id);
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::Separator();
+                ImGui::PopID();
+            }
+        }
+    } else if (state.vehicleView == VehicleView::Catalog) {
+        if (ImGui::Button("< Kembali##veh_back", ImVec2(110.0f * s, 32.0f * s)) && ScrollClickAllowed()) {
+            state.vehicleView = VehicleView::Home;
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(kText, "Katalog: %s", GetVehicleCategoryLabel(state.vehicleCategory));
+        ImGui::Spacing();
+
+        const float catTabW = (availW - spacingX * 3.0f) / 4.0f;
+        const float catTabH = 30.0f * s;
+        if (DrawSegTab("MOTOR##vt_m", state.vehicleCategory == VehicleCategory::Motor, state.uiOpacity, catTabH, catTabW) && ScrollClickAllowed()) {
+            state.vehicleCategory = VehicleCategory::Motor;
+            if (cb.onVehicleSelectCategory) cb.onVehicleSelectCategory(state.vehicleCategory);
+        }
+        ImGui::SameLine();
+        if (DrawSegTab("MOBIL##vt_c", state.vehicleCategory == VehicleCategory::Mobil, state.uiOpacity, catTabH, catTabW) && ScrollClickAllowed()) {
+            state.vehicleCategory = VehicleCategory::Mobil;
+            if (cb.onVehicleSelectCategory) cb.onVehicleSelectCategory(state.vehicleCategory);
+        }
+        ImGui::SameLine();
+        if (DrawSegTab("PESAWAT##vt_p", state.vehicleCategory == VehicleCategory::Pesawat, state.uiOpacity, catTabH, catTabW) && ScrollClickAllowed()) {
+            state.vehicleCategory = VehicleCategory::Pesawat;
+            if (cb.onVehicleSelectCategory) cb.onVehicleSelectCategory(state.vehicleCategory);
+        }
+        ImGui::SameLine();
+        if (DrawSegTab("PERAHU##vt_b", state.vehicleCategory == VehicleCategory::Perahu, state.uiOpacity, catTabH, catTabW) && ScrollClickAllowed()) {
+            state.vehicleCategory = VehicleCategory::Perahu;
+            if (cb.onVehicleSelectCategory) cb.onVehicleSelectCategory(state.vehicleCategory);
+        }
+        ImGui::Spacing();
+
+        size_t count = 0;
+        const VehicleCatalogEntry* list = GetVehicleCatalogList(state.vehicleCategory, count);
+        for (size_t i = 0; i < count; ++i) {
+            const VehicleCatalogEntry& e = list[i];
+            ImGui::PushID(static_cast<int>(e.modelId));
+            char label[128];
+            std::snprintf(label, sizeof(label), "%s  [%d] - %s", e.name, static_cast<int>(e.modelId), e.tag ? e.tag : "");
+            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.16f, 0.18f, 0.24f, 1.0f), btnAlpha));
+            ImGui::PushStyleColor(ImGuiCol_Text, kText);
+            if (ImGui::Button(label, ImVec2(availW, 34.0f * s)) && ScrollClickAllowed() && cb.onSpawnVehicle) {
+                cb.onSpawnVehicle(e.modelId, e.name, state.vehicleCategory);
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::PopID();
+        }
+    } else if (state.vehicleView == VehicleView::Transform) {
+        ImGui::TextColored(kText, "ATUR KENDARAAN: %s (%d)",
+                           state.draftVehicle.name.c_str(),
+                           static_cast<int>(state.draftVehicle.modelId));
+        ImGui::TextColored(kMuted, "Kategori: %s", GetVehicleCategoryLabel(state.draftVehicle.category));
+        ImGui::Spacing();
+
+        static const float kMoveOpts[] = { 0.05f, 0.25f, 1.0f, 3.0f, 10.0f };
+        static const char* kMoveLabels[] = { "0.05", "0.25", "1.0", "3.0", "10" };
+        ImGui::TextColored(kMuted, "Step Gerak:");
+        DrawStepSelector("##veh_move_step", &state.moveStep, kMoveOpts, kMoveLabels, 5, btnAlpha, s);
+
+        static const float kRotOpts[] = { 1.0f, 5.0f, 15.0f, 45.0f, 90.0f };
+        static const char* kRotLabels[] = { "1", "5", "15", "45", "90" };
+        ImGui::TextColored(kMuted, "Step Putar (derajat):");
+        DrawStepSelector("##veh_rot_step", &state.rotStep, kRotOpts, kRotLabels, 5, btnAlpha, s);
+
+        ImGui::Spacing();
+        const float halfW = (availW - spacingX) * 0.5f;
+        const float btnH = 34.0f * s;
+        bool changed = false;
+
+        auto drawAxisRow = [&](const char* label, const char* id, float* val, float step, bool isRot) {
+            ImGui::Text("%s: %.2f", label, *val);
+            char lLbl[32], rLbl[32];
+            std::snprintf(lLbl, sizeof(lLbl), "-%.2f", step);
+            std::snprintf(rLbl, sizeof(rLbl), "+%.2f", step);
+            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.18f, 0.20f, 0.26f, 1.0f), btnAlpha));
+            ImGui::PushStyleColor(ImGuiCol_Text, kText);
+            char lId[48], rId[48];
+            std::snprintf(lId, sizeof(lId), "%s##%s_m", lLbl, id);
+            std::snprintf(rId, sizeof(rId), "%s##%s_p", rLbl, id);
+            if (ImGui::Button(lId, ImVec2(halfW, btnH)) && ScrollClickAllowed()) {
+                *val = isRot ? WrapDeg180(*val - step) : (*val - step);
+                changed = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(rId, ImVec2(halfW, btnH)) && ScrollClickAllowed()) {
+                *val = isRot ? WrapDeg180(*val + step) : (*val + step);
+                changed = true;
+            }
+            ImGui::PopStyleColor(2);
+        };
+
+        drawAxisRow("Posisi X", "vx", &state.draftVehicle.pos.x, state.moveStep, false);
+        drawAxisRow("Posisi Y", "vy", &state.draftVehicle.pos.y, state.moveStep, false);
+        drawAxisRow("Posisi Z", "vz", &state.draftVehicle.pos.z, state.moveStep, false);
+        drawAxisRow("Putar Z (Arah)", "vrz", &state.draftVehicle.rot.z, state.rotStep, true);
+        drawAxisRow("Putar X (Pitch)", "vrx", &state.draftVehicle.rot.x, state.rotStep, true);
+        drawAxisRow("Putar Y (Roll)", "vry", &state.draftVehicle.rot.y, state.rotStep, true);
+
+        if (changed && cb.onVehicleTransformChanged) cb.onVehicleTransformChanged();
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.20f, 0.36f, 0.56f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Pindah ke Posisi Player##veh_to_pl", ImVec2(availW, 34.0f * s)) && ScrollClickAllowed() && cb.onVehicleUsePlayerPos) {
+            cb.onVehicleUsePlayerPos();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kSuccess, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.05f, 0.08f, 0.08f, 1.0f));
+        if (ImGui::Button("Simpan##veh_tf_save", ImVec2(halfW, 36.0f * s)) && ScrollClickAllowed() && cb.onVehicleSave) {
+            cb.onVehicleSave();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(kDanger, btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Batal##veh_tf_cancel", ImVec2(halfW, 36.0f * s)) && ScrollClickAllowed() && cb.onVehicleCancel) {
+            cb.onVehicleCancel();
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(ImVec4(0.10f, 0.45f, 0.40f, 1.0f), btnAlpha));
+        ImGui::PushStyleColor(ImGuiCol_Text, kText);
+        if (ImGui::Button("Salin Kendaraan##veh_tf_dup", ImVec2(availW, 34.0f * s)) && ScrollClickAllowed() && cb.onDuplicateVehicle) {
+            cb.onDuplicateVehicle(state.draftVehicle.id);
+        }
+        ImGui::PopStyleColor(2);
+    }
+
+    EndTouchScrollChild(s);
+}
+
 static void DrawModelIdOverlay(const RemoveState& state, float displayW, float displayH, float s) {
     if (!state.showModelIds || !state.hasScreenProj || state.screenLabels.empty()) return;
 
@@ -2049,10 +2261,12 @@ void DrawRemoveObjectUi(RemoveState& state,
             }
 
             const float tabH = 34.0f * s;
-            const float tabW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 4.0f) / 5.0f;
+            const float tabW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 5.0f) / 6.0f;
             if (DrawSegTab("Map##tab_map", state.tab == PanelTab::Map, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Map;
             ImGui::SameLine();
             if (DrawSegTab("Aktor##tab_act", state.tab == PanelTab::Actor, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Actor;
+            ImGui::SameLine();
+            if (DrawSegTab("Kend.##tab_veh", state.tab == PanelTab::Vehicle, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Vehicle;
             ImGui::SameLine();
             if (DrawSegTab("Hapus##tab_rm", state.tab == PanelTab::Remove, state.uiOpacity, tabH, tabW)) state.tab = PanelTab::Remove;
             ImGui::SameLine();
@@ -2065,6 +2279,8 @@ void DrawRemoveObjectUi(RemoveState& state,
                 DrawMapTab(state, callbacks, s);
             } else if (state.tab == PanelTab::Actor) {
                 DrawActorTab(state, callbacks, s);
+            } else if (state.tab == PanelTab::Vehicle) {
+                DrawVehicleTab(state, callbacks, s);
             } else if (state.tab == PanelTab::Remove) {
                 DrawRemoveTab(state, callbacks, s);
             } else if (state.tab == PanelTab::List) {

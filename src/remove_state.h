@@ -15,6 +15,7 @@ enum class UiMode {
 enum class PanelTab {
     Map = 0,
     Actor,
+    Vehicle,
     Remove,
     List,
     Settings
@@ -43,6 +44,19 @@ enum class ActorView : uint8_t {
     Transform,
     Anims,
     Props
+};
+
+enum class VehicleCategory : uint8_t {
+    Motor = 0,
+    Mobil = 1,
+    Pesawat = 2,
+    Perahu = 3
+};
+
+enum class VehicleView : uint8_t {
+    Home = 0,
+    Catalog,
+    Transform
 };
 
 enum class CatalogMode {
@@ -198,6 +212,15 @@ struct PlacedActor {
     Vec3 heldRot { 0.0f, 0.0f, 0.0f };
 };
 
+struct PlacedVehicle {
+    uint64_t id = 0;
+    int32_t modelId = 411;
+    std::string name;
+    VehicleCategory category = VehicleCategory::Mobil;
+    Vec3 pos {};
+    Vec3 rot {}; // degrees (X, Y, Z; Z = heading)
+};
+
 struct MapProject {
     uint64_t id = 0;
     std::string name;
@@ -287,6 +310,17 @@ struct RemoveState {
     std::string actorStatus = "Siap spawn aktor.";
     bool hasPedCreate = false;
     bool hasAnimApi = false;
+
+    // Vehicle state (KENDARAAN: MOTOR, MOBIL, PESAWAT, PERAHU)
+    VehicleView vehicleView = VehicleView::Home;
+    VehicleCategory vehicleCategory = VehicleCategory::Mobil;
+    std::vector<PlacedVehicle> vehicles;
+    uint64_t nextVehicleId = 1;
+    bool editingExistingVehicle = false;
+    PlacedVehicle draftVehicle {};
+    PlacedVehicle originalEditVehicle {};
+    std::string vehicleStatus = "Siap spawn kendaraan.";
+    bool hasVehicleCreate = false;
 
     // Remove input form (simple ID-based workflow + on-screen numpad)
     int32_t inputModelId = 1226;

@@ -58,6 +58,17 @@ struct RemoveUiCallbacks {
     std::function<void()> onActorClearHeldProp;
     std::function<void()> onActorSave;
     std::function<void()> onActorCancel;
+
+    // Vehicle callbacks
+    std::function<void(VehicleCategory cat)> onVehicleSelectCategory;
+    std::function<void(int32_t modelId, const char* name, VehicleCategory cat)> onSpawnVehicle;
+    std::function<void(uint64_t vehicleId)> onEditVehicle;
+    std::function<void(uint64_t vehicleId)> onDuplicateVehicle;
+    std::function<void(uint64_t vehicleId)> onDeleteVehicle;
+    std::function<void()> onVehicleTransformChanged;
+    std::function<void()> onVehicleUsePlayerPos;
+    std::function<void()> onVehicleSave;
+    std::function<void()> onVehicleCancel;
 };
 
 void ApplyRemoveTheme(float scale, float opacity);
